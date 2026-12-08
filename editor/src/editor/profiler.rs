@@ -1,14 +1,99 @@
-use super::canvas::{BORDER, GREEN, GREEN_LIGHT, HEADER, INK, MUTED, Painter, RED};
+use super::canvas::{BORDER, GREEN, HEADER, INK, MUTED, Painter, RED};
+use super::panel::{EditorPanel, PanelActionCtx, PanelResponse};
+use super::render::ProfileClick;
 use super::text::Style;
+use super::ui::{ButtonTone, UiTree, WidgetId};
 use engine::graphics::Color;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use engine::embedded::PreviewFrame;
 use engine::profiling::{PreviewProfile, micros};
 use engine::surface::SurfaceSize;
+use winit::event::MouseButton;
+use winit::window::CursorIcon;
 
-use super::board::{Bounds, Point, TITLE_HEIGHT, WindowId};
+use super::board::{Board, Bounds, Point, TITLE_HEIGHT, WindowId};
+
+pub(super) mod ids {
+    use super::WidgetId;
+
+    pub const LIVE: WidgetId = WidgetId(601);
+    pub const GRAPH: WidgetId = WidgetId(602);
+}
+
+pub(super) fn profiler_ui(panel: Bounds, live_selected: bool) -> UiTree {
+    let layout = ProfileLayout::new(panel);
+    UiTree::build(panel, |ui| {
+        ui.button(
+            ids::LIVE,
+            layout.live,
+            "Live",
+            if live_selected {
+                ButtonTone::Accent
+            } else {
+                ButtonTone::Neutral
+            },
+        );
+        ui.region(ids::GRAPH, layout.graph, Some(HEADER));
+    })
+}
+
+#[derive(Default)]
+pub(super) struct ProfilerPanel {
+    clicks: BTreeMap<WindowId, ProfileClick>,
+}
+
+impl ProfilerPanel {
+    pub fn take_clicks(&mut self) -> BTreeMap<WindowId, ProfileClick> {
+        std::mem::take(&mut self.clicks)
+    }
+}
+
+impl EditorPanel for ProfilerPanel {
+    fn sync(&mut self, board: &Board) {
+        self.clicks.retain(|id, _| board.window(*id).is_some());
+    }
+
+    fn on_pointer_down(
+        &mut self,
+        id: WindowId,
+        bounds: Bounds,
+        world: Point,
+        button: MouseButton,
+        ctx: &mut PanelActionCtx<'_>,
+    ) -> PanelResponse {
+        if button != MouseButton::Left {
+            return PanelResponse::default();
+        }
+        let Some(hit) = profiler_ui(bounds, true).hit(world) else {
+            return PanelResponse::default();
+        };
+        if matches!(hit.id, ids::LIVE | ids::GRAPH) {
+            let game = ctx.board.window(id).and_then(|w| w.attached_game());
+            self.clicks.insert(
+                id,
+                ProfileClick {
+                    game,
+                    bounds,
+                    point: world,
+                },
+            );
+        }
+        PanelResponse::default()
+    }
+
+    fn on_pointer_move(&mut self, _id: WindowId, _board: &Board, _world: Point) {}
+
+    fn on_pointer_up(&mut self, _id: WindowId, _commit: bool) {}
+
+    fn cursor(&self, _id: WindowId, bounds: Bounds, world: Point) -> Option<CursorIcon> {
+        profiler_ui(bounds, true)
+            .hit(world)
+            .filter(|hit| matches!(hit.id, ids::LIVE | ids::GRAPH))
+            .map(|_| CursorIcon::Hand)
+    }
+}
 
 const SAMPLE_LIMIT: usize = 600;
 pub const GRAPH_SPAN: Duration = Duration::from_secs(8);
@@ -195,17 +280,9 @@ const PROFILE_GPU: Color = [104, 72, 162, 255];
 const PROFILE_EDITOR: Color = [159, 92, 21, 255];
 
 pub(super) fn draw(paint: &mut Painter<'_>, panel: Bounds, history: &History, attached: bool) {
-    let layout = ProfileLayout::new(panel);
-    paint.fill(
-        layout.live,
-        if history.selected.is_none() {
-            GREEN_LIGHT
-        } else {
-            HEADER
-        },
-    );
-    paint.centered_text(layout.live, "Live", GREEN, Style::Label);
-    let graph = layout.graph;
+    let tree = profiler_ui(panel, history.selected.is_none());
+    super::canvas::ui::draw_ui_tree(paint, &tree);
+    let graph = tree.bounds_of(ids::GRAPH).unwrap();
     let mut legend_x = graph.x;
     for (label, color) in [
         ("Game draw CPU", PROFILE_CPU),
@@ -222,7 +299,6 @@ pub(super) fn draw(paint: &mut Painter<'_>, panel: Bounds, history: &History, at
         );
         legend_x = label_x + paint.text_width(label, Style::Caption) + 12.0;
     }
-    paint.fill(graph, HEADER);
     let Some(latest) = history.samples.back() else {
         let message = if attached {
             "Waiting for frame timings"

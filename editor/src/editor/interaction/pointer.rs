@@ -5,22 +5,27 @@ use engine::timeline::TimelineCommand;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 
 use super::super::board::{
-    Board, Edges, GameHeader, Panel, PanelMenu, Point, TITLE_HEIGHT, TimelineLayout, Transport,
-    WindowId, fullscreen_exit_button, viewport,
+    Board, Edges, GameHeader, Panel, PanelMenu, PanelWindow, Point, PortEndpoint, TITLE_HEIGHT,
+    TimelineLayout, Transport, WindowId, fullscreen_exit_button, viewport,
 };
 use super::super::connection::Snapshot;
 use super::super::explorer::{self, Layout as ExplorerLayout, Mode as ExplorerMode};
+use super::super::panel::{PanelActionCtx, PortDirection};
 use super::super::profiler::ProfileLayout;
-use super::super::render::ProfileClick;
 use super::super::workspace::{Display, Workspace};
-use super::super::{art, bookmarks, level, target};
+use super::super::{bookmarks, level, target};
 use super::{
-    Gesture, Interaction, PANEL_DRAG_THRESHOLD, ResetPrompt, SEEK_INTERVAL, TargetDropdown,
-    dock_command,
+    Gesture, Interaction, PANEL_DRAG_THRESHOLD, PanelCapture, ResetPrompt, SEEK_INTERVAL,
+    TargetDropdown, dock_command,
 };
 
 impl Interaction {
-    pub(in super::super) fn pointer(&mut self, workspace: &mut Workspace, cursor: Option<Point>, display: Display) {
+    pub(in super::super) fn pointer(
+        &mut self,
+        workspace: &mut Workspace,
+        cursor: Option<Point>,
+        display: Display,
+    ) {
         let focus = self.focused.and_then(|id| {
             let game = workspace.games.get(&id)?;
             let snapshot = game.bridge.snapshot();
@@ -28,21 +33,10 @@ impl Interaction {
             Some((id, snapshot, previous))
         });
         self.cursor = cursor;
-        let board = &mut workspace.board;
         match (self.gesture, cursor) {
             (Some(Gesture::Pan { origin, pan, .. }), Some(point)) => {
-                board.pan = Point::new(pan.x + point.x - origin.x, pan.y + point.y - origin.y);
-            }
-            (
-                Some(Gesture::PanAsset {
-                    id, origin, pan, ..
-                }),
-                Some(point),
-            ) => {
-                if let Some(view) = self.assets.panels.get_mut(&id) {
-                    let at = board.world_at(point);
-                    view.camera.pan = Point::new(pan.x + at.x - origin.x, pan.y + at.y - origin.y);
-                }
+                workspace.board.pan =
+                    Point::new(pan.x + point.x - origin.x, pan.y + point.y - origin.y);
             }
             (
                 Some(Gesture::Move {
@@ -54,6 +48,7 @@ impl Interaction {
                 }),
                 Some(point),
             ) => {
+                let board = &mut workspace.board;
                 let at = board.world_at(point);
                 let delta = Point::new(at.x - origin.x, at.y - origin.y);
                 if undock {
@@ -81,6 +76,7 @@ impl Interaction {
                 }),
                 Some(point),
             ) => {
+                let board = &mut workspace.board;
                 if let Some(window) = board.window(id) {
                     let at = board.world_at(point);
                     board.set_bounds(
@@ -92,23 +88,6 @@ impl Interaction {
                             display.dpi,
                         ),
                     );
-                }
-            }
-            (Some(Gesture::Zoom(id)), Some(point)) => {
-                if let Some(window) = board.window(id) {
-                    board.set_game_zoom(
-                        id,
-                        GameHeader::new(window.bounds).zoom_at(board.world_at(point).x),
-                    );
-                }
-            }
-            (Some(Gesture::Volume(id)), Some(point)) => {
-                if let (Some(window), Some(game)) = (board.window(id), workspace.games.get_mut(&id))
-                {
-                    let percent = GameHeader::new(window.bounds).volume_at(board.world_at(point).x);
-                    if game.pending_volume.is_none_or(|(_, old)| old != percent) {
-                        game.set_volume(percent, false);
-                    }
                 }
             }
             (
@@ -125,40 +104,8 @@ impl Interaction {
                     since: Some(Instant::now()),
                 });
             }
-            (Some(Gesture::PaintLevel(id)), point) => {
-                if let Some(panel) = board.window(id)
-                    && let Some(editor) = self.levels.get_mut(&id)
-                {
-                    let layout = editor.layout(panel);
-                    let cell = point
-                        .map(|point| board.world_at(point))
-                        .filter(|point| board.panel_at(*point).is_none())
-                        .and_then(|point| layout.cell_at(point));
-                    editor.paint_to(cell, self.picked_tile.as_ref(), |candidate| {
-                        let tile = layout.row(candidate.x, candidate.y, candidate.x + 1);
-                        let center = Point::new(tile.x + tile.w / 2.0, tile.y + tile.h / 2.0);
-                        Some(candidate) == cell || board.panel_at(center).is_none()
-                    });
-                }
-            }
-            (
-                Some(Gesture::ResizeLevel {
-                    id,
-                    origin,
-                    size,
-                    edges,
-                }),
-                Some(point),
-            ) => {
-                let at = board.world_at(point);
-                let delta = Point::new(at.x - origin.x, at.y - origin.y);
-                if let Some(editor) = self.levels.get_mut(&id) {
-                    editor.resize_to(level::snapped_size(size, edges, delta));
-                    self.sync_assets(workspace);
-                }
-            }
-            (Some(Gesture::Scrub { timeline, game }), _) => {
-                self.seek_cursor(workspace, timeline, game)
+            (Some(Gesture::Panel { id, .. }), point) => {
+                self.panel_pointer_move(workspace, id, point);
             }
             (None, _) => {
                 if let Some((id, snapshot, previous)) = focus {
@@ -175,6 +122,126 @@ impl Interaction {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn panel_pointer_move(
+        &mut self,
+        workspace: &mut Workspace,
+        id: WindowId,
+        cursor: Option<Point>,
+    ) {
+        let Some((captured_id, capture)) = self.panel_capture else {
+            return;
+        };
+        if captured_id != id {
+            return;
+        }
+        let board = &mut workspace.board;
+        match (capture, cursor) {
+            (PanelCapture::Delegated, Some(point)) => {
+                if let Some(kind) = board.window(id).map(|w| w.kind()) {
+                    let world = board.world_at(point);
+                    if let Some(ctrl) = self.panel_controller_mut(kind) {
+                        ctrl.on_pointer_move(id, board, world);
+                    }
+                }
+            }
+            (PanelCapture::GameZoom, Some(point)) => {
+                if let Some(window) = board.window(id) {
+                    board.set_game_zoom(
+                        id,
+                        GameHeader::new(window.bounds).zoom_at(board.world_at(point).x),
+                    );
+                }
+            }
+            (PanelCapture::GameVolume, Some(point)) => {
+                if let (Some(window), Some(game)) =
+                    (board.window(id), workspace.games.get_mut(&id))
+                {
+                    let percent = GameHeader::new(window.bounds).volume_at(board.world_at(point).x);
+                    if game.pending_volume.is_none_or(|(_, old)| old != percent) {
+                        game.set_volume(percent, false);
+                    }
+                }
+            }
+            (PanelCapture::TimelineScrub { game }, _) => {
+                self.seek_cursor(workspace, id, game);
+            }
+            (PanelCapture::Level, point) => {
+                let mut resized = false;
+                if let Some(panel) = board.window(id)
+                    && let Some(editor) = self.levels.get_mut(&id)
+                {
+                    resized = editor.drag_move(board, panel, point, self.picked_tile.as_ref());
+                }
+                if resized {
+                    self.sync_assets(workspace);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn panel_pointer_up(&mut self, workspace: &mut Workspace, id: WindowId, commit: bool) {
+        let Some((captured_id, capture)) = self.panel_capture.take() else {
+            return;
+        };
+        if captured_id != id {
+            return;
+        }
+        match capture {
+            PanelCapture::Delegated => {
+                if let Some(kind) = workspace.board.window(id).map(|w| w.kind())
+                    && let Some(ctrl) = self.panel_controller_mut(kind)
+                {
+                    ctrl.on_pointer_up(id, commit);
+                }
+            }
+            PanelCapture::Level => {
+                if let Some(editor) = self.levels.get_mut(&id) {
+                    if commit
+                        && let Some(target) = workspace
+                            .board
+                            .window(id)
+                            .and_then(|panel| panel.attached_game())
+                        && let Some(game) = workspace.games.get(&target)
+                    {
+                        if editor.save(target, &game.project, self.picked_tile.as_ref()) {
+                            let level = editor.level_id().map(str::to_owned);
+                            for runtime in workspace
+                                .games
+                                .values()
+                                .filter(|runtime| runtime.project == game.project)
+                            {
+                                runtime.bridge.send(EditorEvent::ReloadTiles);
+                            }
+                            if let Some(level) = level {
+                                for (&other, editor) in &mut self.levels {
+                                    if other != id {
+                                        editor.reload_shared(&game.project, &level);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        editor.cancel();
+                    }
+                }
+                self.sync_assets(workspace);
+            }
+            PanelCapture::TimelineScrub { .. } => {
+                self.flush_seek(workspace, true);
+                self.drag_ms = None;
+            }
+            PanelCapture::GameVolume => {
+                if let Some(game) = workspace.games.get_mut(&id)
+                    && let Some((_, percent)) = game.pending_volume
+                {
+                    game.set_volume(percent, true);
+                }
+            }
+            PanelCapture::GameZoom => {}
         }
     }
 
@@ -211,7 +278,12 @@ impl Interaction {
         }
     }
 
-    pub(in super::super) fn end_gesture(&mut self, workspace: &mut Workspace, display: Display, commit: bool) {
+    pub(in super::super) fn end_gesture(
+        &mut self,
+        workspace: &mut Workspace,
+        display: Display,
+        commit: bool,
+    ) {
         let target = if commit {
             self.dock_target(&workspace.board)
         } else {
@@ -221,8 +293,8 @@ impl Interaction {
             Some(Gesture::Target { id, since, .. }) => {
                 if commit {
                     if since.is_some() {
-                        if let Some(game) = self.target_at(&workspace.board, display) {
-                            workspace.board.attach_target(id, Some(game));
+                        if let Some(target) = self.target_at(&workspace.board, id, display) {
+                            workspace.board.attach_target(id, Some(target));
                         }
                     } else if let Some(point) = self.cursor
                         && viewport(display.logical()).contains(point)
@@ -236,49 +308,26 @@ impl Interaction {
                     }
                 }
             }
-            Some(Gesture::PaintLevel(id) | Gesture::ResizeLevel { id, .. }) => {
-                if let Some(editor) = self.levels.get_mut(&id) {
-                    if commit
-                        && let Some(target) = workspace
-                            .board
-                            .window(id)
-                            .and_then(|panel| panel.attached_game())
-                        && let Some(game) = workspace.games.get(&target)
-                    {
-                        if editor.save(target, &game.project, self.picked_tile.as_ref()) {
-                            let level = editor.level_id().map(str::to_owned);
-                            for runtime in workspace
-                                .games
-                                .values()
-                                .filter(|runtime| runtime.project == game.project)
-                            {
-                                runtime.bridge.send(EditorEvent::ReloadTiles);
-                            }
-                            if let Some(level) = level {
-                                for (&other, editor) in &mut self.levels {
-                                    if other != id {
-                                        editor.reload_shared(&game.project, &level);
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        editor.cancel();
-                    }
-                }
-                self.sync_assets(workspace);
-            }
-            Some(Gesture::Scrub { .. }) => {
-                self.flush_seek(workspace, true);
-                self.drag_ms = None;
-            }
-            Some(Gesture::Volume(id)) => {
-                if let Some(game) = workspace.games.get_mut(&id)
-                    && let Some((_, percent)) = game.pending_volume
+            Some(Gesture::Cable {
+                window,
+                port,
+                direction,
+                ..
+            }) => {
+                if commit
+                    && let Some(point) = self.cursor
+                    && viewport(display.logical()).contains(point)
+                    && let Some(hit) = workspace.board.port_at(workspace.board.world_at(point))
                 {
-                    game.set_volume(percent, true);
+                    workspace.board.connect_cable(
+                        PortEndpoint::new(window, port),
+                        direction,
+                        PortEndpoint::new(hit.window, hit.port),
+                        hit.direction,
+                    );
                 }
             }
+            Some(Gesture::Panel { id, .. }) => self.panel_pointer_up(workspace, id, commit),
             Some(Gesture::Move { id, .. }) => {
                 if let Some(target) = target {
                     workspace.board.dock(id, target);
@@ -315,6 +364,120 @@ impl Interaction {
             return;
         }
         let Some(point) = self.cursor else { return };
+
+        // Stage 1: Fullscreen, modal popups, panel add menu, and board panning.
+        if self.handle_overlays(workspace, display, button, point, window_focused) {
+            return;
+        }
+
+        let world = workspace.board.world_at(point);
+
+        // Stage 1.5: Graph Node I/O nubs (checked before panel borders/resize so nubs are always easy to grab).
+        if let Some(port_hit) = workspace.board.port_at(world) {
+            let endpoint = PortEndpoint::new(port_hit.window, port_hit.port);
+            if button == MouseButton::Right {
+                workspace
+                    .board
+                    .disconnect_port(&endpoint, port_hit.direction);
+                return;
+            }
+            if button == MouseButton::Left {
+                self.focus(workspace, None, window_focused);
+                self.active_explorer = None;
+                // Clicking an already-wired input nub unplugs its cable so you can reroute or drop it.
+                if port_hit.direction == PortDirection::Input {
+                    let removed = workspace
+                        .board
+                        .disconnect_port(&endpoint, PortDirection::Input);
+                    if let Some(last) = removed.last()
+                        && let Some(from_def) = workspace
+                            .board
+                            .window(last.from.window)
+                            .and_then(|w| w.port_def(PortDirection::Output, &last.from.port))
+                    {
+                        self.gesture = Some(Gesture::Cable {
+                            window: last.from.window,
+                            port: from_def.id,
+                            direction: PortDirection::Output,
+                            signal: from_def.signal,
+                        });
+                        return;
+                    }
+                }
+                self.gesture = Some(Gesture::Cable {
+                    window: port_hit.window,
+                    port: port_hit.port,
+                    direction: port_hit.direction,
+                    signal: port_hit.signal,
+                });
+                return;
+            }
+        }
+
+        let hit = self.panel_at(&workspace.board, world);
+        let was_level_selected = hit.is_some() && hit == self.selected_level;
+        if button == MouseButton::Left {
+            let selected = hit.filter(|&id| {
+                workspace
+                    .board
+                    .window(id)
+                    .is_some_and(|window| window.kind() == Panel::LevelEditor)
+            });
+            self.select_level(selected);
+        }
+
+        // Middle-click delegates to EditorPanel if it captures (e.g. asset image pan), otherwise pans the board.
+        if button == MouseButton::Middle
+            && let Some(id) = hit
+            && workspace.board.picker(id).is_none()
+            && let Some(panel) = workspace.board.window(id).cloned()
+            && self.panel_controller(panel.kind()).is_some()
+            && self.dispatch_editor_panel(workspace, &panel, world, display, button)
+        {
+            return;
+        }
+        if button == MouseButton::Middle || (hit.is_none() && button == MouseButton::Left) {
+            self.focus(workspace, None, window_focused);
+            if button == MouseButton::Left {
+                self.active_explorer = None;
+            }
+            self.gesture = Some(Gesture::Pan {
+                button,
+                origin: point,
+                pan: workspace.board.pan,
+            });
+            return;
+        }
+
+        let Some(id) = hit else { return };
+        let panel = workspace.board.window(id).unwrap().clone();
+
+        // Stage 2: Generic window chrome (always runs before any panel body).
+        if self.handle_window_chrome(
+            workspace,
+            &panel,
+            point,
+            world,
+            display,
+            button,
+            window_focused,
+            was_level_selected,
+        ) {
+            return;
+        }
+
+        // Stage 3: Panel body dispatch (guaranteed below title bar and outside resize edges).
+        self.handle_panel_body(workspace, &panel, world, display, button, window_focused);
+    }
+
+    fn handle_overlays(
+        &mut self,
+        workspace: &mut Workspace,
+        display: Display,
+        button: MouseButton,
+        point: Point,
+        window_focused: bool,
+    ) -> bool {
         if let Some(id) = self.fullscreen_game() {
             if button == MouseButton::Left
                 && self.fullscreen_exit_visible(display, Instant::now())
@@ -327,7 +490,7 @@ impl Interaction {
                     self.send_game_press(workspace, id, &snapshot, display, button);
                 }
             }
-            return;
+            return true;
         }
         if self.reset_prompt.is_some() {
             if button == MouseButton::Left {
@@ -340,25 +503,25 @@ impl Interaction {
                     self.reset_prompt = None;
                 }
             }
-            return;
+            return true;
         }
         if self.bookmark_popup.is_some() {
             if button == MouseButton::Left {
                 self.bookmark_click(workspace, display, point);
             }
-            return;
+            return true;
         }
         if self.target_menu.is_some() {
             if button == MouseButton::Left {
                 self.select_target_from_menu(workspace, display, point);
             }
-            return;
+            return true;
         }
         if let Some(menu) = self.header_menu.take() {
             if button == MouseButton::Left && !menu.pending && menu.bounds.contains(point) {
                 self.duplicate_panel(workspace, menu.source, display);
             }
-            return;
+            return true;
         }
         self.notice = None;
         let menu = PanelMenu::new(display.logical());
@@ -366,7 +529,7 @@ impl Interaction {
             self.focus(workspace, None, window_focused);
             self.active_explorer = None;
             self.menu_open = !self.menu_open;
-            return;
+            return true;
         }
         if self.menu_open {
             if button == MouseButton::Left
@@ -380,78 +543,41 @@ impl Interaction {
                 self.select_level((kind == Panel::LevelEditor).then_some(id));
             }
             self.menu_open = false;
-            return;
+            return true;
         }
+        false
+    }
 
-        let world = workspace.board.world_at(point);
-        let panel = self.panel_at(&workspace.board, world);
+    /// Stage 2: Generic Board Shell chrome — header context menu, owned pickers, close button,
+    /// typed Port/Attach button, panel header widgets, edge resize, and title-bar dragging.
+    #[allow(clippy::too_many_arguments)]
+    fn handle_window_chrome(
+        &mut self,
+        workspace: &mut Workspace,
+        panel: &PanelWindow,
+        point: Point,
+        world: Point,
+        display: Display,
+        button: MouseButton,
+        window_focused: bool,
+        was_level_selected: bool,
+    ) -> bool {
+        let id = panel.id;
+
+        // Right-click or Ctrl+click on any window header opens the duplicate context menu.
         if (button == MouseButton::Right || button == MouseButton::Left && self.modifiers.ctrl())
-            && let Some(id) = panel
-            && let Some(window) = workspace.board.window(id)
-            && window.chrome_bounds().contains(world)
-            && world.y < window.bounds.y + TITLE_HEIGHT
+            && panel.chrome_bounds().contains(world)
+            && world.y < panel.bounds.y + TITLE_HEIGHT
             && workspace.board.picker(id).is_none()
         {
             self.focus(workspace, None, window_focused);
             let mut menu = target::HeaderMenu::new(id, point, display.logical());
             menu.pending = self.duplicating.contains(&id);
             self.header_menu = Some(menu);
-            return;
+            return true;
         }
 
-        if button == MouseButton::Left
-            && let Some(id) = panel
-            && let Some(game) = workspace.games.get(&id)
-            && let Some(window) = workspace.board.window(id)
-            && GameHeader::new(window.bounds)
-                .fullscreen_button
-                .contains(world)
-        {
-            if game.bridge.snapshot().connected {
-                self.enter_fullscreen(workspace, id, window_focused);
-            }
-            return;
-        }
-        let was_level_selected = panel.is_some() && panel == self.selected_level;
-        if button == MouseButton::Left {
-            let selected = panel.filter(|&id| {
-                workspace
-                    .board
-                    .window(id)
-                    .is_some_and(|window| window.kind() == Panel::LevelEditor)
-            });
-            self.select_level(selected);
-        }
-        if button == MouseButton::Middle
-            && let Some(id) = panel
-            && let Some(window) = workspace.board.window(id)
-            && workspace.board.picker(id).is_none()
-            && let Some(view) = self.assets.panels.get(&id)
-            && view.image.is_some()
-            && art::Layout::new(window.bounds).image.contains(world)
-        {
-            self.gesture = Some(Gesture::PanAsset {
-                id,
-                button,
-                origin: world,
-                pan: view.camera.pan,
-            });
-            return;
-        }
-        if button == MouseButton::Middle || (panel.is_none() && button == MouseButton::Left) {
-            self.focus(workspace, None, window_focused);
-            if button == MouseButton::Left {
-                self.active_explorer = None;
-            }
-            self.gesture = Some(Gesture::Pan {
-                button,
-                origin: point,
-                pan: workspace.board.pan,
-            });
-            return;
-        }
-        let Some(id) = panel else { return };
-        let panel = workspace.board.window(id).unwrap().clone();
+        // Owned child picker stack moves together with its owner and blocks owner body clicks.
         let picker = workspace.board.picker(id);
         if let Some(owner) = panel.owner.or(picker.map(|_| id)) {
             if button == MouseButton::Left {
@@ -474,89 +600,256 @@ impl Interaction {
                     }
                 }
             }
-            return;
+            return true;
         }
-        if panel.kind() == Panel::Explorer {
-            if button == MouseButton::Left {
-                workspace.board.raise(id);
-                self.focus(workspace, None, window_focused);
-                self.active_explorer = Some(id);
-                if panel.close_button().contains(world) {
-                    self.close_explorer(workspace, id);
-                    return;
-                }
-                if world.y >= panel.bounds.y + TITLE_HEIGHT
-                    && Edges::within(panel.bounds, workspace.board.zoom, world).is_none()
-                {
-                    self.explorer_click(workspace, id, panel.bounds, display, world);
-                    return;
-                }
-            } else {
-                return;
-            }
-        } else {
+
+        if panel.kind() != Panel::Explorer {
             self.active_explorer = None;
         }
-        if button == MouseButton::Left {
-            workspace.board.raise(id);
-            if panel.close_button().contains(world) {
-                self.focus(workspace, None, window_focused);
+        if button != MouseButton::Left {
+            return false;
+        }
+
+        workspace.board.raise(id);
+
+        // Close button (generic across all windows).
+        if panel.close_button().contains(world) {
+            self.focus(workspace, None, window_focused);
+            if panel.kind() == Panel::Explorer {
+                self.close_explorer(workspace, id);
+            } else {
                 if self.selected_level == Some(id) {
                     self.select_level(None);
                 }
                 workspace.close(id);
-                return;
             }
-            if panel
-                .target_button()
-                .is_some_and(|button| button.contains(world))
-            {
-                self.focus(workspace, None, window_focused);
-                self.gesture = Some(Gesture::Target {
-                    id,
-                    start: point,
-                    since: None,
-                });
-                return;
-            }
-            if panel.kind() == Panel::Timeline
-                && TimelineLayout::new(panel.bounds)
-                    .reset_button()
-                    .contains(world)
-                && let Some(game) = panel.attached_game()
-                && let Some(runtime) = workspace.games.get(&game)
-            {
-                let snapshot = runtime.bridge.snapshot();
-                if snapshot.connected && snapshot.timeline().tip.is_some() {
-                    self.focus(workspace, None, window_focused);
-                    self.reset_prompt = Some(ResetPrompt { timeline: id, game });
+            return true;
+        }
+
+        // Generic typed Port / Attach button.
+        if panel
+            .target_button()
+            .is_some_and(|button| button.contains(world))
+        {
+            self.focus(workspace, None, window_focused);
+            self.gesture = Some(Gesture::Target {
+                id,
+                start: point,
+                since: None,
+            });
+            return true;
+        }
+
+        // Panel-specific header controls (live inside the title bar).
+        if panel.kind() == Panel::Game
+            && let Some(game) = workspace.games.get(&id)
+        {
+            let header = GameHeader::new(panel.bounds);
+            if header.fullscreen_button.contains(world) {
+                if game.bridge.snapshot().connected {
+                    self.enter_fullscreen(workspace, id, window_focused);
                 }
-                return;
+                return true;
             }
-            if panel.kind() == Panel::Game {
-                if let Some(game) = workspace.games.get(&id) {
-                    let header = GameHeader::new(panel.bounds);
-                    if header.lifecycle_button.contains(world) {
-                        let bridge = game.bridge.clone();
-                        self.focus(workspace, None, window_focused);
-                        bridge.toggle_lifecycle();
-                        return;
-                    }
-                    if header.hit_zoom(world) {
-                        workspace.board.set_game_zoom(id, header.zoom_at(world.x));
-                        self.gesture = Some(Gesture::Zoom(id));
-                        return;
-                    }
-                    if header.hit_volume(world) && game.volume(&game.bridge.snapshot()).is_some() {
-                        workspace
-                            .games
-                            .get_mut(&id)
-                            .unwrap()
-                            .set_volume(header.volume_at(world.x), false);
-                        self.gesture = Some(Gesture::Volume(id));
-                        return;
-                    }
-                } else {
+            if header.lifecycle_button.contains(world) {
+                let bridge = game.bridge.clone();
+                self.focus(workspace, None, window_focused);
+                bridge.toggle_lifecycle();
+                return true;
+            }
+            if header.hit_zoom(world) {
+                workspace.board.set_game_zoom(id, header.zoom_at(world.x));
+                self.capture_panel(id, MouseButton::Left, PanelCapture::GameZoom);
+                return true;
+            }
+            if header.hit_volume(world) && game.volume(&game.bridge.snapshot()).is_some() {
+                workspace
+                    .games
+                    .get_mut(&id)
+                    .unwrap()
+                    .set_volume(header.volume_at(world.x), false);
+                self.capture_panel(id, MouseButton::Left, PanelCapture::GameVolume);
+                return true;
+            }
+        }
+        if panel.kind() == Panel::Timeline
+            && TimelineLayout::new(panel.bounds)
+                .reset_button()
+                .contains(world)
+            && let Some(game) = panel.attached_game()
+            && let Some(runtime) = workspace.games.get(&game)
+        {
+            let snapshot = runtime.bridge.snapshot();
+            if snapshot.connected && snapshot.timeline().tip.is_some() {
+                self.focus(workspace, None, window_focused);
+                self.reset_prompt = Some(ResetPrompt { timeline: id, game });
+            }
+            return true;
+        }
+
+        // LevelEditor uses a floating toolbar + full-canvas grid instead of a framed box.
+        if panel.kind() == Panel::LevelEditor {
+            self.focus(workspace, None, window_focused);
+            let editor = self.levels.entry(id).or_default();
+            let layout = editor.layout(panel);
+            if editor.size().is_some() && layout.paint.contains(world) {
+                editor.select_brush(level::Brush::Paint);
+                self.picked_tile = None;
+                self.sync_assets(workspace);
+            } else if editor.size().is_some() && layout.erase.contains(world) {
+                editor.select_brush(level::Brush::Erase);
+            } else if layout.toolbar.contains(world) {
+                self.gesture = Some(Gesture::Move {
+                    id,
+                    origin: world,
+                    bounds: panel.bounds,
+                    undock: false,
+                    allow_dock: false,
+                });
+            } else if was_level_selected {
+                if let Some(edges) = layout.resize_edges(world, workspace.board.zoom)
+                    && let Some(size) = editor.size()
+                {
+                    editor.begin_resize(world, size, edges);
+                    self.capture_panel(id, MouseButton::Left, PanelCapture::Level);
+                } else if let Some(cell) = layout.cell_at(world) {
+                    editor.begin_paint(cell, self.picked_tile.as_ref());
+                    self.capture_panel(id, MouseButton::Left, PanelCapture::Level);
+                }
+            }
+            return true;
+        }
+
+        // Generic edge resizing for all framed windows.
+        let dock = workspace.board.dock_group(id);
+        let outer = workspace.board.dock_bounds(id).unwrap_or(panel.bounds);
+        let resize_id = dock.map_or(id, |(game, _)| game);
+        if let Some(edges) = Edges::within(outer, workspace.board.zoom, world)
+            && workspace.board.picker(resize_id).is_none()
+        {
+            self.focus(workspace, None, window_focused);
+            self.gesture = Some(Gesture::Resize {
+                id: resize_id,
+                origin: world,
+                bounds: workspace.board.window(resize_id).unwrap().bounds,
+                edges,
+            });
+            return true;
+        }
+
+        // Generic title-bar dragging for all framed windows.
+        if world.y < panel.bounds.y + TITLE_HEIGHT {
+            self.focus(workspace, None, window_focused);
+            if panel.kind() == Panel::Profiler
+                && ProfileLayout::new(panel.bounds).live.contains(world)
+            {
+                self.dispatch_editor_panel(workspace, panel, world, display, button);
+                return true;
+            }
+            self.gesture = Some(Gesture::Move {
+                id,
+                origin: world,
+                bounds: panel.bounds,
+                undock: dock.is_some_and(|(_, timeline)| timeline == id),
+                allow_dock: dock.is_none(),
+            });
+            return true;
+        }
+
+        false
+    }
+
+    fn dispatch_editor_panel(
+        &mut self,
+        workspace: &mut Workspace,
+        panel: &PanelWindow,
+        world: Point,
+        display: Display,
+        button: MouseButton,
+    ) -> bool {
+        let id = panel.id;
+        let kind = panel.kind();
+        let default_dir = self
+            .last_asset_directory
+            .clone()
+            .unwrap_or_else(|| crate::workspace_root().to_path_buf());
+        let view = viewport(display.logical());
+        let response = {
+            let mut ctx = PanelActionCtx {
+                board: &mut workspace.board,
+                view,
+                default_asset_dir: &default_dir,
+            };
+            let Some(ctrl) = self.panel_controller_mut(kind) else {
+                return false;
+            };
+            ctrl.on_pointer_down(id, panel.bounds, world, button, &mut ctx)
+        };
+        let mut handled = false;
+        if let Some(btn) = response.capture {
+            self.capture_panel(id, btn, PanelCapture::Delegated);
+            handled = true;
+        }
+        if let Some(req) = response.open_picker
+            && let Some(picker) = workspace.board.open_picker(id)
+        {
+            self.start_explorer(workspace, picker, req.mode, req.directory);
+            self.active_explorer = Some(picker);
+            handled = true;
+        }
+        if let Some(sprite) = response.picked_tile {
+            self.picked_tile = Some(sprite);
+            for editor in self.levels.values_mut() {
+                editor.select_brush(level::Brush::Paint);
+            }
+            let selected = self
+                .last_level
+                .filter(|id| self.levels.contains_key(id))
+                .or_else(|| (self.levels.len() == 1).then(|| *self.levels.keys().next().unwrap()));
+            self.select_level(selected);
+            handled = true;
+        }
+        if matches!(kind, Panel::TileAtlas | Panel::TextureInspector) {
+            self.sync_assets(workspace);
+        }
+        if let Some(msg) = response.notice {
+            self.notice = Some((msg, Instant::now() + std::time::Duration::from_secs(4)));
+            handled = true;
+        }
+        handled
+    }
+
+    /// Stage 3: Panel body dispatch (clicks strictly inside panel interior).
+    fn handle_panel_body(
+        &mut self,
+        workspace: &mut Workspace,
+        panel: &PanelWindow,
+        world: Point,
+        display: Display,
+        button: MouseButton,
+        window_focused: bool,
+    ) {
+        let id = panel.id;
+        if self.panel_controller(panel.kind()).is_some() {
+            self.focus(workspace, None, window_focused);
+            self.dispatch_editor_panel(workspace, panel, world, display, button);
+            return;
+        }
+        match panel.kind() {
+            Panel::Explorer => {
+                if button == MouseButton::Left {
+                    self.focus(workspace, None, window_focused);
+                    self.active_explorer = Some(id);
+                    self.explorer_click(workspace, id, panel.bounds, display, world);
+                }
+            }
+            Panel::Game => {
+                if let Some(snapshot) = workspace.games.get(&id).map(|g| g.bridge.snapshot())
+                    && snapshot.connected
+                {
+                    self.focus(workspace, Some(id), window_focused);
+                    self.send_game_press(workspace, id, &snapshot, display, button);
+                } else if button == MouseButton::Left && !workspace.games.contains_key(&id) {
                     let (new, open) = panel.project_buttons();
                     if new.contains(world) || open.contains(world) {
                         self.focus(workspace, None, window_focused);
@@ -575,142 +868,50 @@ impl Interaction {
                             self.start_explorer(workspace, picker, mode, directory);
                             self.active_explorer = Some(picker);
                         }
-                        return;
                     }
                 }
             }
-            if panel.kind() == Panel::LevelEditor {
-                self.focus(workspace, None, window_focused);
-                let editor = self.levels.entry(id).or_default();
-                let layout = editor.layout(&panel);
-                if editor.size().is_some() && layout.paint.contains(world) {
-                    editor.select_brush(level::Brush::Paint);
-                    self.picked_tile = None;
-                    self.sync_assets(workspace);
-                } else if editor.size().is_some() && layout.erase.contains(world) {
-                    editor.select_brush(level::Brush::Erase);
-                } else if layout.toolbar.contains(world) {
-                    self.gesture = Some(Gesture::Move {
-                        id,
-                        origin: world,
-                        bounds: panel.bounds,
-                        undock: false,
-                        allow_dock: false,
-                    });
-                } else if was_level_selected {
-                    if let Some(edges) = layout.resize_edges(world, workspace.board.zoom)
-                        && let Some(size) = editor.size()
+            Panel::Timeline => {
+                if button == MouseButton::Left {
+                    let mut focus = None;
+                    if let Some(game) = panel.attached_game()
+                        && let Some(runtime) = workspace.games.get(&game)
                     {
-                        self.gesture = Some(Gesture::ResizeLevel {
-                            id,
-                            origin: world,
-                            size,
-                            edges,
-                        });
-                    } else if let Some(cell) = layout.cell_at(world) {
-                        editor.paint_to(Some(cell), self.picked_tile.as_ref(), |_| true);
-                        self.gesture = Some(Gesture::PaintLevel(id));
+                        let snapshot = runtime.bridge.snapshot();
+                        let layout = TimelineLayout::new(panel.bounds);
+                        let timeline = snapshot.timeline();
+                        if layout.bookmark_button().contains(world) {
+                            self.bookmark_popup = Some(bookmarks::Popup::new(id, game));
+                            self.sync_bookmarks(workspace);
+                        } else if snapshot.connected
+                            && let Some(command) = layout
+                                .hit_button(world)
+                                .and_then(|control| dock_command(control, timeline))
+                        {
+                            if command == TimelineCommand::ResumeLive
+                                || command == TimelineCommand::TogglePlayPause
+                                    && timeline.play_resumes_live()
+                            {
+                                focus = Some(game);
+                            }
+                            runtime.bridge.send(EditorEvent::Timeline(command));
+                        } else if snapshot.connected
+                            && layout.hit_track(world)
+                            && timeline.tip.is_some()
+                        {
+                            self.capture_panel(
+                                id,
+                                MouseButton::Left,
+                                PanelCapture::TimelineScrub { game },
+                            );
+                            self.seek_cursor(workspace, id, game);
+                            self.flush_seek(workspace, true);
+                        }
                     }
-                }
-                return;
-            }
-            let dock = workspace.board.dock_group(id);
-            let outer = workspace.board.dock_bounds(id).unwrap_or(panel.bounds);
-            let resize_id = dock.map_or(id, |(game, _)| game);
-            if let Some(edges) = Edges::within(outer, workspace.board.zoom, world)
-                && workspace.board.picker(resize_id).is_none()
-            {
-                self.focus(workspace, None, window_focused);
-                self.gesture = Some(Gesture::Resize {
-                    id: resize_id,
-                    origin: world,
-                    bounds: workspace.board.window(resize_id).unwrap().bounds,
-                    edges,
-                });
-                return;
-            }
-            if world.y < panel.bounds.y + TITLE_HEIGHT {
-                self.focus(workspace, None, window_focused);
-                if panel.kind() == Panel::Profiler
-                    && ProfileLayout::new(panel.bounds).live.contains(world)
-                {
-                    self.profile_clicks.insert(
-                        id,
-                        ProfileClick {
-                            game: panel.attached_game(),
-                            bounds: panel.bounds,
-                            point: world,
-                        },
-                    );
-                    return;
-                }
-                self.gesture = Some(Gesture::Move {
-                    id,
-                    origin: world,
-                    bounds: panel.bounds,
-                    undock: dock.is_some_and(|(_, timeline)| timeline == id),
-                    allow_dock: dock.is_none(),
-                });
-                return;
-            }
-        }
-
-        if self.assets.panels.contains_key(&id) {
-            if button == MouseButton::Left {
-                self.focus(workspace, None, window_focused);
-                self.asset_click(workspace, display, &panel, world);
-            }
-            return;
-        }
-
-        if panel.kind() == Panel::LevelEditor {
-            return;
-        }
-
-        if let Some(snapshot) = workspace.games.get(&id).map(|game| game.bridge.snapshot())
-            && snapshot.connected
-        {
-            self.focus(workspace, Some(id), window_focused);
-            self.send_game_press(workspace, id, &snapshot, display, button);
-        } else if button == MouseButton::Left {
-            let mut focus = None;
-            if panel.kind() == Panel::Profiler {
-                self.profile_clicks.insert(
-                    id,
-                    ProfileClick {
-                        game: panel.attached_game(),
-                        bounds: panel.bounds,
-                        point: world,
-                    },
-                );
-            } else if let Some(game) = panel.attached_game()
-                && let Some(runtime) = workspace.games.get(&game)
-            {
-                let snapshot = runtime.bridge.snapshot();
-                let layout = TimelineLayout::new(panel.bounds);
-                let timeline = snapshot.timeline();
-                if layout.bookmark_button().contains(world) {
-                    self.bookmark_popup = Some(bookmarks::Popup::new(id, game));
-                    self.sync_bookmarks(workspace);
-                } else if snapshot.connected
-                    && let Some(command) = layout
-                        .hit_button(world)
-                        .and_then(|control| dock_command(control, timeline))
-                {
-                    if command == TimelineCommand::ResumeLive
-                        || command == TimelineCommand::TogglePlayPause
-                            && timeline.play_resumes_live()
-                    {
-                        focus = Some(game);
-                    }
-                    runtime.bridge.send(EditorEvent::Timeline(command));
-                } else if snapshot.connected && layout.hit_track(world) && timeline.tip.is_some() {
-                    self.gesture = Some(Gesture::Scrub { timeline: id, game });
-                    self.seek_cursor(workspace, id, game);
-                    self.flush_seek(workspace, true);
+                    self.focus(workspace, focus, window_focused);
                 }
             }
-            self.focus(workspace, focus, window_focused);
+            _ => {}
         }
     }
 
@@ -733,40 +934,35 @@ impl Interaction {
     pub(super) fn scroll_targets(&mut self, workspace: &Workspace, display: Display, amount: f32) {
         if amount != 0.0
             && let Some(menu) = self.target_menu(workspace, display)
-            && let Some(dropdown) = self.target_menu.as_mut()
+            && let Some(dropdown) = &mut self.target_menu
         {
-            let step = if amount > 0.0 { -1 } else { 1 };
-            dropdown.offset = menu
+            let step = if amount < 0.0 { 1isize } else { -1 };
+            dropdown.offset = dropdown
                 .offset
                 .saturating_add_signed(step)
                 .min(menu.max_offset());
         }
     }
 
-    pub(in super::super) fn wheel(&mut self, workspace: &mut Workspace, display: Display, delta: MouseScrollDelta) {
-        if self.gesture.is_some() || self.reset_prompt.is_some() {
+    pub(in super::super) fn wheel(
+        &mut self,
+        workspace: &mut Workspace,
+        display: Display,
+        delta: MouseScrollDelta,
+    ) {
+        if self.fullscreen.is_some() {
             return;
         }
         let (x, y) = match delta {
             MouseScrollDelta::LineDelta(x, y) => (x, y),
-            MouseScrollDelta::PixelDelta(value) => {
-                let logical = value.to_logical::<f32>(display.dpi);
-                (logical.x / 100.0, logical.y / 100.0)
-            }
+            MouseScrollDelta::PixelDelta(value) => (value.x as f32 / 30.0, value.y as f32 / 30.0),
         };
-        if let Some(id) = self.fullscreen_game() {
-            if let Some(game) = workspace.games.get(&id)
-                && self
-                    .game_point(workspace, id, &game.bridge.snapshot(), display)
-                    .is_some()
-            {
-                game.bridge.send(EditorEvent::Scroll(x, y));
-            }
+        if self.reset_prompt.is_some() {
             return;
         }
         if self.bookmark_popup.is_some() {
             if y != 0.0 {
-                self.scroll_bookmarks(workspace, display, if y > 0.0 { -1 } else { 1 });
+                self.scroll_bookmarks(workspace, display, if y < 0.0 { 1 } else { -1 });
             }
             return;
         }
@@ -785,31 +981,22 @@ impl Interaction {
                 .panel_at(point)
                 .and_then(|id| workspace.board.window(id))
             && workspace.board.picker(window.id).is_none()
-            && let Some(view) = self.assets.panels.get_mut(&window.id)
         {
-            let layout = art::Layout::new(window.bounds);
-            if layout.image.contains(point) && view.image.is_some() {
-                view.camera.zoom_at(layout.image, point, y);
+            if let Some(ctrl) = self.panel_controller_mut(window.kind())
+                && ctrl.on_scroll(window.id, window.bounds, point, y)
+            {
+                return;
             }
-            return;
-        }
-        if !self.modifiers.logo()
-            && !self.modifiers.ctrl()
-            && let Some(point) = self.cursor
-            && let Some(panel) = workspace
-                .board
-                .panel_at(workspace.board.world_at(point))
-                .and_then(|id| workspace.board.window(id))
-            && let Some(explorer) = self.explorers.get_mut(&panel.id)
-        {
-            let amount = match delta {
-                MouseScrollDelta::LineDelta(_, y) => y,
-                MouseScrollDelta::PixelDelta(value) => {
-                    value.to_logical::<f32>(display.dpi).y / 25.0
-                }
-            };
-            explorer.scroll(amount, ExplorerLayout::new(panel.bounds).visible());
-            return;
+            if let Some(explorer) = self.explorers.get_mut(&window.id) {
+                let amount = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(value) => {
+                        value.to_logical::<f32>(display.dpi).y / 25.0
+                    }
+                };
+                explorer.scroll(amount, ExplorerLayout::new(window.bounds).visible());
+                return;
+            }
         }
         if !self.modifiers.logo()
             && !self.modifiers.ctrl()
@@ -835,14 +1022,13 @@ impl Interaction {
         {
             return None;
         }
-        let world = board.world_at(self.cursor?);
-        let panel = board.window(board.panel_at(world)?)?;
-        if panel.kind() != Panel::Timeline {
-            return None;
-        }
-        TimelineLayout::new(panel.bounds)
-            .hit_button(world)
-            .map(|control| (panel.id, control))
+        let point = self.cursor?;
+        let world = board.world_at(point);
+        let id = board.panel_at(world)?;
+        let panel = board.window(id)?;
+        (panel.kind() == Panel::Timeline)
+            .then(|| TimelineLayout::new(panel.bounds).hit_button(world))
+            .flatten()
+            .map(|control| (id, control))
     }
-
 }

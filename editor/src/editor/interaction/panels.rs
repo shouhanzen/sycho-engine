@@ -3,14 +3,12 @@ use std::thread;
 
 use engine::embedded::EditorEvent;
 use engine::timeline::{BookmarkEdit, ForkState, TimelineCommand};
-use winit::event::MouseButton;
 
+use crate::engine_root;
 use crate::project::{self, Project};
-use crate::{engine_root, workspace_root};
 
 use super::super::board::{
-    self, Board, Bounds, Content, Panel, Point, TimelineLayout, TimelineResetLayout, WindowId,
-    viewport,
+    self, Board, Bounds, Content, Point, TimelineLayout, TimelineResetLayout, WindowId,
 };
 use super::super::connection::{Lifecycle, Phase};
 use super::super::explorer::{
@@ -18,8 +16,8 @@ use super::super::explorer::{
     Mode as ExplorerMode,
 };
 use super::super::workspace::{Display, UiEvent, Workspace};
-use super::super::{art, bookmarks, level, target};
-use super::{Gesture, Interaction};
+use super::super::{bookmarks, target};
+use super::{Interaction, PanelCapture};
 
 impl Interaction {
     pub(in super::super) fn reset_layout(&self, board: &Board, display: Display) -> Option<TimelineResetLayout> {
@@ -242,9 +240,7 @@ impl Interaction {
                             project::scaffold(&path, engine_root()).map(|game| vec![game])
                         }
                         ExplorerMode::Open => project::discover(&path),
-                        ExplorerMode::Browse | ExplorerMode::Atlas | ExplorerMode::Texture => {
-                            return;
-                        }
+                        _ => return,
                     };
                     let _ = proxy.send_event(UiEvent::ProjectRead(
                         id,
@@ -273,19 +269,29 @@ impl Interaction {
             if mode.accepts_asset(&path) && path.is_file() {
                 Ok(path)
             } else {
-                Err(std::io::Error::other(if mode == ExplorerMode::Atlas {
-                    "Choose an .atlas.json file"
-                } else {
-                    "Choose a PNG file"
+                Err(std::io::Error::other(match mode {
+                    ExplorerMode::Atlas => "Choose an .atlas.json file",
+                    ExplorerMode::Texture => "Choose a PNG file",
+                    ExplorerMode::Wav => "Choose a .wav file",
+                    ExplorerMode::Midi => "Choose a .midi.json file",
+                    ExplorerMode::Sampler => "Choose a .wav or .sampler.json file",
+                    _ => "Choose a supported file",
                 }))
             }
         });
         match result {
             Ok(path) => {
                 self.last_asset_directory = path.parent().map(Path::to_path_buf);
-                workspace.board.set_asset_source(owner, path);
+                if matches!(
+                    mode,
+                    ExplorerMode::Wav | ExplorerMode::Midi | ExplorerMode::Sampler
+                ) {
+                    self.audio.open_file(&mut workspace.board, owner, path);
+                } else {
+                    workspace.board.set_asset_source(owner, path);
+                    self.sync_assets(workspace);
+                }
                 self.close_explorer(workspace, picker);
-                self.sync_assets(workspace);
             }
             Err(err) => {
                 if let Some(explorer) = self.explorers.get_mut(&picker) {
@@ -383,86 +389,6 @@ impl Interaction {
                 .map(|(_, shortcut)| ExplorerAction::List(shortcut.path))
         };
         self.explorer_action(workspace, id, display, action);
-    }
-
-    pub(in super::super) fn asset_click(
-        &mut self,
-        workspace: &mut Workspace,
-        display: Display,
-        panel: &board::PanelWindow,
-        point: Point,
-    ) {
-        let id = panel.id;
-        let kind = panel.kind();
-        let layout = art::Layout::new(panel.bounds);
-        if layout.open.contains(point) {
-            let directory = panel
-                .asset_source()
-                .and_then(Path::parent)
-                .map(Path::to_path_buf)
-                .or_else(|| self.last_asset_directory.clone())
-                .unwrap_or_else(|| workspace_root().to_path_buf());
-            let mode = if kind == Panel::TileAtlas {
-                ExplorerMode::Atlas
-            } else {
-                ExplorerMode::Texture
-            };
-            if let Some(picker) = workspace.board.open_picker(id) {
-                self.start_explorer(workspace, picker, mode, directory);
-                self.active_explorer = Some(picker);
-            }
-            return;
-        }
-        let view = self.assets.panels.get_mut(&id).unwrap();
-        if layout.action.contains(point) {
-            if kind == Panel::TileAtlas {
-                if let Some(atlas) = &view.atlas {
-                    let texture = atlas.texture.clone();
-                    let existing = workspace
-                        .board
-                        .windows()
-                        .find(|window| {
-                            window.kind() == Panel::TextureInspector
-                                && window.asset_source() == Some(texture.as_path())
-                        })
-                        .map(|window| window.id);
-                    let inspector = existing.unwrap_or_else(|| {
-                        workspace
-                            .board
-                            .add(Panel::TextureInspector, viewport(display.logical()))
-                    });
-                    workspace.board.set_asset_source(inspector, texture);
-                    workspace.board.raise(inspector);
-                    self.sync_assets(workspace);
-                }
-            } else {
-                view.camera = art::Camera::default();
-            }
-        } else if layout.image.contains(point) {
-            if kind == Panel::TileAtlas {
-                if let Some(sprite) = view.tile_at(layout.image, point) {
-                    self.picked_tile = Some(sprite);
-                    for editor in self.levels.values_mut() {
-                        editor.select_brush(level::Brush::Paint);
-                    }
-                    let selected = self
-                        .last_level
-                        .filter(|id| self.levels.contains_key(id))
-                        .or_else(|| {
-                            (self.levels.len() == 1).then(|| *self.levels.keys().next().unwrap())
-                        });
-                    self.select_level(selected);
-                    self.sync_assets(workspace);
-                }
-            } else if view.image.is_some() {
-                self.gesture = Some(Gesture::PanAsset {
-                    id,
-                    button: MouseButton::Left,
-                    origin: point,
-                    pan: view.camera.pan,
-                });
-            }
-        }
     }
 
     pub(in super::super) fn duplicate_panel(&mut self, workspace: &mut Workspace, id: WindowId, display: Display) {
@@ -608,9 +534,15 @@ impl Interaction {
         if self.pending_seek.is_some_and(|(target, _)| target == id) {
             self.pending_seek = None;
         }
-        if matches!(self.gesture, Some(Gesture::Volume(target) | Gesture::Scrub { game: target, .. }) if target == id)
-        {
+        if matches!(
+            self.panel_capture,
+            Some((target, PanelCapture::GameVolume)) if target == id
+        ) || matches!(
+            self.panel_capture,
+            Some((_, PanelCapture::TimelineScrub { game: target })) if target == id
+        ) {
             self.gesture = None;
+            self.panel_capture = None;
             self.drag_ms = None;
         }
         if generation.is_some() {

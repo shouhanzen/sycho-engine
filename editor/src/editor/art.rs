@@ -11,8 +11,42 @@ use engine::{
     tilesets::{AssetKey, AssetWatch, Atlas, AtlasRef, Tilesets, relative_atlas},
 };
 
+use winit::event::MouseButton;
+use winit::window::CursorIcon;
+
 use super::board::{Board, Bounds, Panel, Point, TITLE_HEIGHT, WindowId};
+use super::explorer::Mode as ExplorerMode;
 use super::level;
+use super::panel::{EditorPanel, PanelActionCtx, PanelResponse};
+use super::ui::{ButtonTone, UiTree, WidgetId};
+
+pub(super) mod ids {
+    use super::WidgetId;
+
+    pub const IMAGE: WidgetId = WidgetId(501);
+    pub const OPEN: WidgetId = WidgetId(502);
+    pub const ACTION: WidgetId = WidgetId(503);
+}
+
+pub(super) fn asset_ui(bounds: Bounds, kind: Panel, has_image: bool) -> UiTree {
+    let layout = Layout::new(bounds);
+    UiTree::build(bounds, |ui| {
+        ui.region(ids::IMAGE, layout.image, Some([242, 235, 220, 255]));
+        ui.button(ids::OPEN, layout.open, "Open…", ButtonTone::Accent);
+        if has_image {
+            ui.button(
+                ids::ACTION,
+                layout.action,
+                if kind == Panel::TileAtlas {
+                    "Inspect"
+                } else {
+                    "Fit"
+                },
+                ButtonTone::Accent,
+            );
+        }
+    })
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Pick {
@@ -74,6 +108,7 @@ pub(super) struct Assets {
     pub panels: BTreeMap<WindowId, AssetView>,
     pub level_tilesets: BTreeMap<WindowId, Arc<Tilesets>>,
     levels: BTreeMap<WindowId, LevelSources>,
+    active_pan: Option<(WindowId, Point, Point)>,
 }
 
 impl Assets {
@@ -195,6 +230,147 @@ impl Assets {
                 }
             }
             self.level_tilesets.insert(id, Arc::new(tilesets));
+        }
+    }
+}
+
+impl EditorPanel for Assets {
+    fn sync(&mut self, _board: &Board) {}
+
+    fn on_pointer_down(
+        &mut self,
+        id: WindowId,
+        bounds: Bounds,
+        world: Point,
+        button: MouseButton,
+        ctx: &mut PanelActionCtx<'_>,
+    ) -> PanelResponse {
+        let Some(panel) = ctx.board.window(id).cloned() else {
+            return PanelResponse::default();
+        };
+        let kind = panel.kind();
+        let has_image = self.panels.get(&id).is_some_and(|v| v.image.is_some());
+        let tree = asset_ui(bounds, kind, has_image);
+        let Some(hit) = tree.hit(world) else {
+            return PanelResponse::default();
+        };
+
+        if button == MouseButton::Middle {
+            if hit.id == ids::IMAGE
+                && let Some(view) = self.panels.get(&id)
+                && view.image.is_some()
+            {
+                self.active_pan = Some((id, world, view.camera.pan));
+                return PanelResponse::capture(button);
+            }
+            return PanelResponse::default();
+        }
+        if button != MouseButton::Left {
+            return PanelResponse::default();
+        }
+
+        match hit.id {
+            ids::OPEN => {
+                let directory = panel
+                    .asset_source()
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| ctx.default_asset_dir.to_path_buf());
+                let mode = if kind == Panel::TileAtlas {
+                    ExplorerMode::Atlas
+                } else {
+                    ExplorerMode::Texture
+                };
+                PanelResponse::open_picker(mode, directory)
+            }
+            ids::ACTION => {
+                if kind == Panel::TileAtlas {
+                    if let Some(texture) = self
+                        .panels
+                        .get(&id)
+                        .and_then(|view| view.atlas.as_ref())
+                        .map(|atlas| atlas.texture.clone())
+                    {
+                        let existing = ctx
+                            .board
+                            .windows()
+                            .find(|window| {
+                                window.kind() == Panel::TextureInspector
+                                    && window.asset_source() == Some(texture.as_path())
+                            })
+                            .map(|window| window.id);
+                        let inspector = existing.unwrap_or_else(|| {
+                            ctx.board.add(Panel::TextureInspector, ctx.view)
+                        });
+                        ctx.board.set_asset_source(inspector, texture);
+                        ctx.board.raise(inspector);
+                    }
+                } else if let Some(view) = self.panels.get_mut(&id) {
+                    view.camera = Camera::default();
+                }
+                PanelResponse::default()
+            }
+            ids::IMAGE => {
+                if kind == Panel::TileAtlas {
+                    if let Some(view) = self.panels.get(&id)
+                        && let Some(sprite) = view.tile_at(hit.bounds, world)
+                    {
+                        return PanelResponse {
+                            picked_tile: Some(sprite),
+                            ..PanelResponse::default()
+                        };
+                    }
+                } else if let Some(view) = self.panels.get(&id)
+                    && view.image.is_some()
+                {
+                    self.active_pan = Some((id, world, view.camera.pan));
+                    return PanelResponse::capture(button);
+                }
+                PanelResponse::default()
+            }
+            _ => PanelResponse::default(),
+        }
+    }
+
+    fn on_pointer_move(&mut self, id: WindowId, _board: &Board, world: Point) {
+        if let Some((active_id, origin, pan)) = self.active_pan
+            && active_id == id
+            && let Some(view) = self.panels.get_mut(&id)
+        {
+            view.camera.pan = Point::new(pan.x + world.x - origin.x, pan.y + world.y - origin.y);
+        }
+    }
+
+    fn on_pointer_up(&mut self, id: WindowId, _commit: bool) {
+        if self.active_pan.is_some_and(|(active_id, _, _)| active_id == id) {
+            self.active_pan = None;
+        }
+    }
+
+    fn on_scroll(&mut self, id: WindowId, bounds: Bounds, world: Point, delta_y: f32) -> bool {
+        let Some(view) = self.panels.get_mut(&id) else {
+            return false;
+        };
+        let layout = Layout::new(bounds);
+        if layout.image.contains(world) && view.image.is_some() {
+            view.camera.zoom_at(layout.image, world, delta_y);
+        }
+        true
+    }
+
+    fn cursor(&self, id: WindowId, bounds: Bounds, world: Point) -> Option<CursorIcon> {
+        let view = self.panels.get(&id)?;
+        let kind = if view.atlas.is_some() {
+            Panel::TileAtlas
+        } else {
+            Panel::TextureInspector
+        };
+        let hit = asset_ui(bounds, kind, view.image.is_some()).hit(world)?;
+        match hit.id {
+            ids::OPEN | ids::ACTION => Some(CursorIcon::Hand),
+            ids::IMAGE if view.image.is_some() && view.atlas.is_none() => Some(CursorIcon::Grab),
+            ids::IMAGE if view.atlas.is_some() => Some(CursorIcon::Hand),
+            _ => None,
         }
     }
 }

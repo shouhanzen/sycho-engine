@@ -3,9 +3,11 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use winit::window::CursorIcon;
+
 use crate::project::Project;
 
-use super::board::{Bounds, Point};
+use super::board::{Bounds, PanelWindow, Point};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -14,6 +16,9 @@ pub(super) enum Mode {
     Open,
     Atlas,
     Texture,
+    Wav,
+    Midi,
+    Sampler,
 }
 
 impl Mode {
@@ -24,18 +29,27 @@ impl Mode {
             Self::Open => "Open Game",
             Self::Atlas => "Open Atlas",
             Self::Texture => "Open Texture",
+            Self::Wav => "Open Audio (.wav)",
+            Self::Midi => "Open MIDI (.midi.json)",
+            Self::Sampler => "Open Sample / Patch",
         }
     }
     pub fn accepts_asset(self, path: &Path) -> bool {
         match self {
             Self::Atlas => engine::tilesets::is_atlas(path),
             Self::Texture => engine::tilesets::is_png(path),
+            Self::Wav => engine::audio::is_wav(path),
+            Self::Midi => engine::audio::is_midi_clip(path),
+            Self::Sampler => engine::audio::is_wav(path) || engine::audio::is_sampler_patch(path),
             _ => false,
         }
     }
 
     pub fn picks_asset(self) -> bool {
-        matches!(self, Self::Atlas | Self::Texture)
+        matches!(
+            self,
+            Self::Atlas | Self::Texture | Self::Wav | Self::Midi | Self::Sampler
+        )
     }
 }
 
@@ -96,7 +110,9 @@ impl Directory {
                 Mode::Browse => true,
                 Mode::Create => directory,
                 Mode::Open => directory || kind == EntryKind::Manifest,
-                Mode::Atlas | Mode::Texture => directory || mode.accepts_asset(&target),
+                Mode::Atlas | Mode::Texture | Mode::Wav | Mode::Midi | Mode::Sampler => {
+                    directory || mode.accepts_asset(&target)
+                }
             } {
                 entries.push(Entry {
                     path: target,
@@ -249,6 +265,27 @@ impl Explorer {
         self.offset.min(self.rows().saturating_sub(visible))
     }
 
+    pub fn cursor(&self, panel: &PanelWindow, world: Point) -> Option<CursorIcon> {
+        let layout = Layout::new(panel.bounds);
+        if layout.path.contains(world)
+            || (layout.name.contains(world) && self.mode == Mode::Create)
+        {
+            return Some(CursorIcon::Text);
+        }
+        if panel.close_button().contains(world)
+            || layout.up.contains(world)
+            || layout.list.contains(world)
+            || layout.sidebar.contains(world)
+            || layout.confirm.contains(world)
+        {
+            return Some(CursorIcon::Hand);
+        }
+        if panel.owner.is_some() {
+            return Some(CursorIcon::Default);
+        }
+        None
+    }
+
     pub fn select_field(&mut self, field: Field) {
         if self.field != Some(field) {
             self.field = Some(field);
@@ -341,7 +378,7 @@ impl Explorer {
         match self.mode {
             Mode::Browse => None,
             Mode::Open => self.input_path().map(Action::Submit),
-            Mode::Atlas | Mode::Texture => {
+            Mode::Atlas | Mode::Texture | Mode::Wav | Mode::Midi | Mode::Sampler => {
                 if let Some(entry) = self
                     .selected
                     .and_then(|index| self.directory.as_ref()?.entries.get(index))

@@ -10,13 +10,26 @@ use engine::tiles::{
 
 use engine::tilesets::{TileRef, relative_atlas};
 
+use winit::window::CursorIcon;
+
 use super::art::Pick;
 
 use crate::project::Project;
 
-use super::board::{Bounds, Edges, PanelWindow, Point, WindowId};
+use super::board::{Board, Bounds, Edges, PanelWindow, Point, WindowId};
 
 const CELL_SIZE: f64 = 20.0;
+
+#[derive(Clone, Copy)]
+enum LevelDrag {
+    Paint,
+    Resize {
+        origin_x: u64,
+        origin_y: u64,
+        size: GridSize,
+        edges: Edges,
+    },
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Brush {
@@ -49,6 +62,7 @@ pub(super) struct Editor {
     draft: Arc<BTreeSet<Cell>>,
     resize: Option<Arc<TileGrid>>,
     last: Option<Cell>,
+    drag: Option<LevelDrag>,
     error: Option<String>,
     selected: bool,
 }
@@ -62,6 +76,7 @@ impl Default for Editor {
             draft: Arc::default(),
             resize: None,
             last: None,
+            drag: None,
             error: None,
             selected: false,
         }
@@ -223,14 +238,99 @@ impl Editor {
         }
     }
 
+    pub fn begin_paint(&mut self, cell: Cell, picked: Option<&Pick>) {
+        self.drag = Some(LevelDrag::Paint);
+        self.paint_to(Some(cell), picked, |_| true);
+    }
+
+    pub fn begin_resize(&mut self, origin: Point, size: GridSize, edges: Edges) {
+        self.drag = Some(LevelDrag::Resize {
+            origin_x: origin.x.to_bits(),
+            origin_y: origin.y.to_bits(),
+            size,
+            edges,
+        });
+    }
+
+    pub fn drag_move(
+        &mut self,
+        board: &Board,
+        panel: &PanelWindow,
+        cursor: Option<Point>,
+        picked: Option<&Pick>,
+    ) -> bool {
+        match self.drag {
+            Some(LevelDrag::Paint) => {
+                let layout = self.layout(panel);
+                let cell = cursor
+                    .map(|point| board.world_at(point))
+                    .filter(|point| board.panel_at(*point).is_none())
+                    .and_then(|point| layout.cell_at(point));
+                self.paint_to(cell, picked, |candidate| {
+                    let tile = layout.row(candidate.x, candidate.y, candidate.x + 1);
+                    let center = Point::new(tile.x + tile.w / 2.0, tile.y + tile.h / 2.0);
+                    Some(candidate) == cell || board.panel_at(center).is_none()
+                });
+                false
+            }
+            Some(LevelDrag::Resize {
+                origin_x,
+                origin_y,
+                size,
+                edges,
+            }) => {
+                if let Some(point) = cursor {
+                    let at = board.world_at(point);
+                    let delta = Point::new(
+                        at.x - f64::from_bits(origin_x),
+                        at.y - f64::from_bits(origin_y),
+                    );
+                    self.resize_to(snapped_size(size, edges, delta));
+                    return true;
+                }
+                false
+            }
+            None => false,
+        }
+    }
+
+    pub fn active_cursor(&self) -> Option<CursorIcon> {
+        match self.drag {
+            Some(LevelDrag::Paint) => Some(CursorIcon::Crosshair),
+            Some(LevelDrag::Resize { edges, .. }) => Some(super::interaction::resize_cursor(edges)),
+            None => None,
+        }
+    }
+
+    pub fn cursor(&self, panel: &PanelWindow, world: Point, zoom: f64) -> CursorIcon {
+        let layout = self.layout(panel);
+        if self.size().is_some()
+            && (layout.paint.contains(world) || layout.erase.contains(world))
+        {
+            return CursorIcon::Hand;
+        }
+        if layout.toolbar.contains(world) {
+            return CursorIcon::Grab;
+        }
+        if self.selected() {
+            if let Some(edges) = layout.resize_edges(world, zoom) {
+                return super::interaction::resize_cursor(edges);
+            }
+            return CursorIcon::Crosshair;
+        }
+        CursorIcon::Hand
+    }
+
     pub fn cancel(&mut self) {
         self.draft = Arc::default();
         self.resize = None;
         self.last = None;
+        self.drag = None;
     }
 
     pub fn save(&mut self, target: WindowId, project: &Project, picked: Option<&Pick>) -> bool {
         self.last = None;
+        self.drag = None;
         let draft = std::mem::take(&mut self.draft);
         let dimensions = self.resize.take().map(|grid| grid.size());
         if (draft.is_empty() && dimensions.is_none())

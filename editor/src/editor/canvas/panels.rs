@@ -233,7 +233,9 @@ pub(super) fn draw_asset_panel(
     let kind = panel.kind();
     let atlas_panel = kind == Panel::TileAtlas;
     let layout = art::Layout::new(panel.bounds);
-    paint.fill(layout.image, HEADER);
+    let image = view.image.as_ref();
+    let tree = art::asset_ui(panel.bounds, kind, image.is_some());
+    super::ui::draw_ui_tree(paint, &tree);
     let title = panel.title();
     let origin = Point::new(panel.bounds.x + 12.0, panel.bounds.y + 6.0);
     paint.text(origin, title, INK, Style::Title);
@@ -324,17 +326,6 @@ pub(super) fn draw_asset_panel(
         color,
         Style::Caption,
     );
-    paint.fill(layout.open, GREEN_LIGHT);
-    paint.centered_text(layout.open, "Open…", GREEN, Style::Caption);
-    if image.is_some() {
-        paint.fill(layout.action, GREEN_LIGHT);
-        paint.centered_text(
-            layout.action,
-            if atlas_panel { "Inspect" } else { "Fit" },
-            GREEN,
-            Style::Caption,
-        );
-    }
 }
 
 fn draw_checkerboard(paint: &mut Painter<'_>, bounds: Bounds) {
@@ -378,9 +369,15 @@ pub(super) fn draw_target_button(
         INK,
         Style::Title,
     );
-    let target = source.attached_game().and_then(|id| board.window(id));
+    let target = source.attached_target().and_then(|id| board.window(id));
     let label = target.map_or_else(
-        || "Attach to Game".into(),
+        || {
+            let port = source
+                .kind()
+                .ref_target()
+                .map_or("Target", super::super::panel::RefKind::label);
+            format!("Attach to {port}")
+        },
         |target| board.window_label(target),
     );
     let label = fit_game_label(paint, &label, Style::Label, button.w - 32.0);
@@ -455,9 +452,12 @@ pub(super) fn draw_target_drag(gfx: &mut GpuRenderer2d, chrome: &Chrome, grid: P
     let Some(button) = source.target_button() else {
         return;
     };
+    let Some(expected) = source.kind().ref_target() else {
+        return;
+    };
     for window in board
         .windows()
-        .filter(|window| window.kind() != Panel::Game)
+        .filter(|window| !window.kind().provides_ref(expected))
     {
         let outer = grid.panel(board, window).outer;
         for rect in grid.visible_regions(chrome, window.id, outer, None) {

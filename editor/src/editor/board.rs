@@ -1,5 +1,8 @@
+mod graph;
 mod layout;
 
+pub use graph::{Cable, PortEndpoint};
+pub(super) use graph::{GraphBus, SignalPayload};
 pub use layout::{
     Edges, GameHeader, PanelMenu, TRANSPORT_CONTROLS, TimelineLayout, Transport,
 };
@@ -13,10 +16,64 @@ use engine::embedded::{DEFAULT_PREVIEW_SIZE, MAX_PREVIEW_DIMENSION};
 use engine::persistence::{JsonWriteOptions, write_json_atomic};
 use engine::surface::{DisplayMetrics, SurfaceSize};
 
+use super::panel::{PanelSpec, PortDef, PortDirection, RefKind, SignalKind};
 use crate::project::Project;
 use serde::{Deserialize, Serialize};
 
 pub const TITLE_HEIGHT: f64 = 30.0;
+pub const PORT_NUB_RADIUS: f64 = 5.5;
+const PORT_FIRST_OFFSET_Y: f64 = TITLE_HEIGHT + 54.0;
+const PORT_SPACING_Y: f64 = 36.0;
+const RECORDER_OUTPUTS: &[PortDef] = &[PortDef {
+    id: "out",
+    label: "Audio",
+    signal: SignalKind::Audio,
+    multi: true,
+}];
+const CLIP2MIDI_INPUTS: &[PortDef] = &[PortDef {
+    id: "in",
+    label: "Audio",
+    signal: SignalKind::Audio,
+    multi: false,
+}];
+const CLIP2MIDI_OUTPUTS: &[PortDef] = &[PortDef {
+    id: "out",
+    label: "MIDI",
+    signal: SignalKind::Midi,
+    multi: true,
+}];
+const MIDI_INPUTS: &[PortDef] = &[PortDef {
+    id: "in",
+    label: "MIDI",
+    signal: SignalKind::Midi,
+    multi: false,
+}];
+const MIDI_OUTPUTS: &[PortDef] = &[PortDef {
+    id: "out",
+    label: "MIDI",
+    signal: SignalKind::Midi,
+    multi: true,
+}];
+const SAMPLER_INPUTS: &[PortDef] = &[
+    PortDef {
+        id: "audio",
+        label: "Audio",
+        signal: SignalKind::Audio,
+        multi: false,
+    },
+    PortDef {
+        id: "midi",
+        label: "MIDI",
+        signal: SignalKind::Midi,
+        multi: true,
+    },
+];
+const SAMPLER_OUTPUTS: &[PortDef] = &[PortDef {
+    id: "out",
+    label: "Audio",
+    signal: SignalKind::Audio,
+    multi: true,
+}];
 const LEVEL_TOOLBAR_WIDTH: f64 = 470.0;
 const MIN_ZOOM: f64 = 0.03;
 const MAX_ZOOM: f64 = 4.0;
@@ -124,10 +181,14 @@ pub enum Panel {
     LevelEditor,
     TileAtlas,
     TextureInspector,
+    AudioRecorder,
+    Clip2Midi,
+    Midi,
+    Sampler,
 }
 
 impl Panel {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
         Self::Game,
         Self::Timeline,
         Self::Profiler,
@@ -135,30 +196,171 @@ impl Panel {
         Self::LevelEditor,
         Self::TileAtlas,
         Self::TextureInspector,
+        Self::AudioRecorder,
+        Self::Clip2Midi,
+        Self::Midi,
+        Self::Sampler,
     ];
 
-    pub fn title(self) -> &'static str {
+    pub fn spec(self) -> PanelSpec {
         match self {
-            Self::Game => "Game",
-            Self::Timeline => "Timeline",
-            Self::Profiler => "Profiler",
-            Self::Explorer => "Explorer",
-            Self::LevelEditor => "Level Editor",
-            Self::TileAtlas => "Tile Atlas",
-            Self::TextureInspector => "Texture Inspector",
+            Self::Game => PanelSpec {
+                title: "Game",
+                min_size: Point::new(260.0, 200.0),
+                default_size: (656.0, 410.0),
+                singleton: false,
+                supports_picker: true,
+                ref_target: None,
+                ref_provider: Some(RefKind::Game),
+                ref_button_offset: None,
+                inputs: &[],
+                outputs: &[],
+            },
+            Self::Timeline => PanelSpec {
+                title: "Timeline",
+                min_size: Point::new(260.0, MIN_TIMELINE_HEIGHT),
+                default_size: (540.0, DEFAULT_TIMELINE_HEIGHT),
+                singleton: false,
+                supports_picker: false,
+                ref_target: Some(RefKind::Game),
+                ref_provider: None,
+                ref_button_offset: Some(80.0),
+                inputs: &[],
+                outputs: &[],
+            },
+            Self::Profiler => PanelSpec {
+                title: "Profiler",
+                min_size: Point::new(420.0, 330.0),
+                default_size: (620.0, 484.0),
+                singleton: true,
+                supports_picker: false,
+                ref_target: Some(RefKind::Game),
+                ref_provider: None,
+                ref_button_offset: Some(80.0),
+                inputs: &[],
+                outputs: &[],
+            },
+            Self::Explorer => PanelSpec {
+                title: "Explorer",
+                min_size: Point::new(520.0, 338.0),
+                default_size: (620.0, 424.0),
+                singleton: false,
+                supports_picker: false,
+                ref_target: None,
+                ref_provider: None,
+                ref_button_offset: None,
+                inputs: &[],
+                outputs: &[],
+            },
+            Self::LevelEditor => PanelSpec {
+                title: "Level Editor",
+                min_size: Point::new(400.0, 250.0),
+                default_size: (660.0, 448.0),
+                singleton: true,
+                supports_picker: false,
+                ref_target: Some(RefKind::Game),
+                ref_provider: None,
+                ref_button_offset: Some(114.0),
+                inputs: &[],
+                outputs: &[],
+            },
+            Self::TileAtlas => PanelSpec {
+                title: "Tile Atlas",
+                min_size: Point::new(390.0, 244.0),
+                default_size: (510.0, 382.0),
+                singleton: false,
+                supports_picker: true,
+                ref_target: None,
+                ref_provider: None,
+                ref_button_offset: None,
+                inputs: &[],
+                outputs: &[],
+            },
+            Self::TextureInspector => PanelSpec {
+                title: "Texture Inspector",
+                min_size: Point::new(442.0, 244.0),
+                default_size: (570.0, 420.0),
+                singleton: false,
+                supports_picker: true,
+                ref_target: None,
+                ref_provider: None,
+                ref_button_offset: None,
+                inputs: &[],
+                outputs: &[],
+            },
+            Self::AudioRecorder => PanelSpec {
+                title: "Audio Recorder",
+                min_size: Point::new(390.0, 240.0),
+                default_size: (440.0, 260.0),
+                singleton: false,
+                supports_picker: true,
+                ref_target: None,
+                ref_provider: None,
+                ref_button_offset: None,
+                inputs: &[],
+                outputs: RECORDER_OUTPUTS,
+            },
+            Self::Clip2Midi => PanelSpec {
+                title: "Clip2MIDI",
+                min_size: Point::new(420.0, 260.0),
+                default_size: (490.0, 290.0),
+                singleton: false,
+                supports_picker: true,
+                ref_target: None,
+                ref_provider: None,
+                ref_button_offset: None,
+                inputs: CLIP2MIDI_INPUTS,
+                outputs: CLIP2MIDI_OUTPUTS,
+            },
+            Self::Midi => PanelSpec {
+                title: "MIDI",
+                min_size: Point::new(480.0, 300.0),
+                default_size: (640.0, 380.0),
+                singleton: false,
+                supports_picker: true,
+                ref_target: None,
+                ref_provider: None,
+                ref_button_offset: None,
+                inputs: MIDI_INPUTS,
+                outputs: MIDI_OUTPUTS,
+            },
+            Self::Sampler => PanelSpec {
+                title: "Sampler",
+                min_size: Point::new(420.0, 270.0),
+                default_size: (490.0, 310.0),
+                singleton: false,
+                supports_picker: true,
+                ref_target: None,
+                ref_provider: None,
+                ref_button_offset: None,
+                inputs: SAMPLER_INPUTS,
+                outputs: SAMPLER_OUTPUTS,
+            },
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        self.spec().title
+    }
+
+    pub fn ref_target(self) -> Option<RefKind> {
+        self.spec().ref_target
+    }
+
+    pub fn provides_ref(self, kind: RefKind) -> bool {
+        self.spec().ref_provider == Some(kind)
+    }
+
+    pub fn ports(self, direction: PortDirection) -> &'static [PortDef] {
+        let spec = self.spec();
+        match direction {
+            PortDirection::Input => spec.inputs,
+            PortDirection::Output => spec.outputs,
         }
     }
 
     fn minimum(self) -> Point {
-        match self {
-            Self::Game => Point::new(260.0, 200.0),
-            Self::Timeline => Point::new(260.0, MIN_TIMELINE_HEIGHT),
-            Self::Profiler => Point::new(420.0, 330.0),
-            Self::Explorer => Point::new(520.0, 338.0),
-            Self::LevelEditor => Point::new(400.0, 250.0),
-            Self::TileAtlas => Point::new(390.0, 244.0),
-            Self::TextureInspector => Point::new(442.0, 244.0),
-        }
+        self.spec().min_size
     }
 }
 
@@ -171,6 +373,8 @@ pub struct Board {
     pub zoom: f64,
     windows: Vec<PanelWindow>,
     next_id: WindowId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cables: Vec<Cable>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recent_projects: Vec<PathBuf>,
 }
@@ -214,6 +418,22 @@ pub enum Content {
     Explorer {
         directory: Option<PathBuf>,
     },
+    AudioRecorder {
+        #[serde(default)]
+        clip: Option<PathBuf>,
+    },
+    Clip2Midi {
+        #[serde(default)]
+        clip: Option<PathBuf>,
+    },
+    Midi {
+        #[serde(default)]
+        clip: Option<PathBuf>,
+    },
+    Sampler {
+        #[serde(default)]
+        clip: Option<PathBuf>,
+    },
 }
 
 impl PanelWindow {
@@ -226,6 +446,10 @@ impl PanelWindow {
             Content::TileAtlas { .. } => Panel::TileAtlas,
             Content::TextureInspector { .. } => Panel::TextureInspector,
             Content::Explorer { .. } => Panel::Explorer,
+            Content::AudioRecorder { .. } => Panel::AudioRecorder,
+            Content::Clip2Midi { .. } => Panel::Clip2Midi,
+            Content::Midi { .. } => Panel::Midi,
+            Content::Sampler { .. } => Panel::Sampler,
         }
     }
 
@@ -250,10 +474,18 @@ impl PanelWindow {
         }
     }
 
+    pub fn attached_target(&self) -> Option<WindowId> {
+        self.attached_game()
+    }
+
     pub fn asset_source(&self) -> Option<&Path> {
         match &self.content {
             Content::TileAtlas { atlas } => atlas.as_deref(),
-            Content::TextureInspector { texture, .. } => texture.as_deref(),
+            Content::TextureInspector { texture } => texture.as_deref(),
+            Content::AudioRecorder { clip }
+            | Content::Clip2Midi { clip, .. }
+            | Content::Midi { clip, .. }
+            | Content::Sampler { clip, .. } => clip.as_deref(),
             _ => None,
         }
     }
@@ -333,21 +565,51 @@ impl PanelWindow {
     }
 
     pub fn target_button(&self) -> Option<Bounds> {
-        let offset = match self.kind() {
-            Panel::Profiler | Panel::Timeline => 80.0,
-            Panel::LevelEditor => 114.0,
-            _ => return None,
-        };
+        let offset = self.kind().spec().ref_button_offset?;
         Some(Bounds::new(
             self.bounds.x + offset,
             self.bounds.y + 4.0,
             if self.kind() == Panel::Timeline {
                 (self.bounds.w - offset - 90.0).clamp(1.0, 132.0)
             } else {
-                132.0
+                (self.bounds.w - offset - 36.0).clamp(80.0, 156.0)
             },
             22.0,
         ))
+    }
+
+    pub fn port_def(&self, direction: PortDirection, port_id: &str) -> Option<&'static PortDef> {
+        self.kind()
+            .ports(direction)
+            .iter()
+            .find(|def| def.id == port_id)
+    }
+
+    pub fn port_positions(
+        &self,
+        direction: PortDirection,
+    ) -> impl Iterator<Item = (&'static PortDef, Point)> + '_ {
+        let x = match direction {
+            PortDirection::Input => self.bounds.x,
+            PortDirection::Output => self.bounds.right(),
+        };
+        let min_y = self.bounds.y + TITLE_HEIGHT + 24.0;
+        let max_y = (self.bounds.bottom() - 24.0).max(min_y);
+        self.kind()
+            .ports(direction)
+            .iter()
+            .enumerate()
+            .map(move |(index, def)| {
+                let y = (self.bounds.y + PORT_FIRST_OFFSET_Y + index as f64 * PORT_SPACING_Y)
+                    .clamp(min_y, max_y);
+                (def, Point::new(x, y))
+            })
+    }
+
+    pub fn port_position(&self, direction: PortDirection, port_id: &str) -> Option<Point> {
+        self.port_positions(direction)
+            .find(|(def, _)| def.id == port_id)
+            .map(|(_, pos)| pos)
     }
 
     pub fn project_buttons(&self) -> (Bounds, Bounds) {
@@ -373,6 +635,7 @@ impl Default for Board {
         Self {
             windows: Vec::new(),
             next_id: 1,
+            cables: Vec::new(),
             recent_projects: Vec::new(),
             pan: Point::default(),
             zoom: 1.0,
@@ -400,6 +663,10 @@ impl Board {
             Panel::TileAtlas => Content::TileAtlas { atlas: None },
             Panel::TextureInspector => Content::TextureInspector { texture: None },
             Panel::Explorer => Content::Explorer { directory: None },
+            Panel::AudioRecorder => Content::AudioRecorder { clip: None },
+            Panel::Clip2Midi => Content::Clip2Midi { clip: None },
+            Panel::Midi => Content::Midi { clip: None },
+            Panel::Sampler => Content::Sampler { clip: None },
         };
         self.windows.push(PanelWindow {
             id,
@@ -437,22 +704,15 @@ impl Board {
     }
 
     pub fn add(&mut self, kind: Panel, view: Bounds) -> WindowId {
-        if matches!(kind, Panel::Profiler | Panel::LevelEditor)
+        let spec = kind.spec();
+        if spec.singleton
             && let Some(window) = self.windows.iter().find(|window| window.kind() == kind)
         {
             let id = window.id;
             self.raise(id);
             return id;
         }
-        let (w, h) = match kind {
-            Panel::Game => (656.0, 410.0),
-            Panel::Timeline => (540.0, DEFAULT_TIMELINE_HEIGHT),
-            Panel::Profiler => (620.0, 484.0),
-            Panel::Explorer => (620.0, 424.0),
-            Panel::LevelEditor => (660.0, 448.0),
-            Panel::TileAtlas => (510.0, 382.0),
-            Panel::TextureInspector => (570.0, 420.0),
-        };
+        let (w, h) = spec.default_size;
         let left = (view.w - w * self.zoom).max(0.0);
         let top = (view.h - h * self.zoom).max(0.0);
         let offset = (self.windows.len() % 7) as f64 * 26.0;
@@ -480,11 +740,12 @@ impl Board {
 
     pub fn window_label(&self, panel: &PanelWindow) -> String {
         let title = panel.title();
-        if panel.kind() == Panel::Game
-            && self.windows().any(|other| {
-                other.id != panel.id && other.kind() == Panel::Game && other.title() == title
-            })
-        {
+        if matches!(
+            panel.kind(),
+            Panel::Game | Panel::AudioRecorder | Panel::Sampler
+        ) && self.windows().any(|other| {
+            other.id != panel.id && other.kind() == panel.kind() && other.title() == title
+        }) {
             format!("{title} · {}", panel.id)
         } else {
             title.into()
@@ -525,10 +786,10 @@ impl Board {
 
     pub fn open_picker(&mut self, owner: WindowId) -> Option<WindowId> {
         let window = self.window(owner)?;
-        match window.kind() {
-            Panel::Game if window.project().is_none() => {}
-            Panel::TileAtlas | Panel::TextureInspector => {}
-            _ => return None,
+        if !window.kind().spec().supports_picker
+            || (window.kind() == Panel::Game && window.project().is_some())
+        {
+            return None;
         }
         if let Some(picker) = self.picker(owner) {
             self.raise(owner);
@@ -597,6 +858,8 @@ impl Board {
     pub fn close(&mut self, id: WindowId) {
         self.windows
             .retain(|window| window.id != id && window.owner != Some(id));
+        self.cables
+            .retain(|cable| cable.from.window != id && cable.to.window != id);
         for window in &mut self.windows {
             match &mut window.content {
                 Content::Timeline { game, docked_to } => {
@@ -640,17 +903,20 @@ impl Board {
         }
     }
 
-    pub fn game_at(&self, world: Point) -> Option<WindowId> {
+    pub fn target_at(&self, kind: RefKind, world: Point) -> Option<WindowId> {
         self.panel_at(world).filter(|&id| {
             self.window(id)
-                .is_some_and(|window| window.kind() == Panel::Game)
+                .is_some_and(|window| window.kind().provides_ref(kind))
         })
     }
 
     pub fn attach_target(&mut self, id: WindowId, target: Option<WindowId>) {
+        let Some(expected) = self.window(id).and_then(|window| window.kind().ref_target()) else {
+            return;
+        };
         if target.is_some_and(|target| {
             self.window(target)
-                .is_none_or(|window| window.kind() != Panel::Game)
+                .is_none_or(|window| !window.kind().provides_ref(expected))
         }) {
             return;
         }
@@ -668,7 +934,13 @@ impl Board {
     pub fn set_asset_source(&mut self, id: WindowId, path: PathBuf) {
         match self.window_mut(id).map(|window| &mut window.content) {
             Some(Content::TileAtlas { atlas }) => *atlas = Some(path),
-            Some(Content::TextureInspector { texture, .. }) => *texture = Some(path),
+            Some(Content::TextureInspector { texture }) => *texture = Some(path),
+            Some(
+                Content::AudioRecorder { clip }
+                | Content::Clip2Midi { clip, .. }
+                | Content::Midi { clip, .. }
+                | Content::Sampler { clip, .. },
+            ) => *clip = Some(path),
             _ => {}
         }
     }
@@ -834,10 +1106,11 @@ impl Board {
         let mut ids = std::collections::BTreeSet::new();
         let mut projects = std::collections::BTreeSet::new();
         let mut docks = std::collections::BTreeSet::new();
-        let valid_game = |id| {
+        let valid_kind = |id, kind| {
             self.window(id)
-                .is_some_and(|window| window.kind() == Panel::Game)
+                .is_some_and(|window| window.kind() == kind)
         };
+        let valid_game = |id| valid_kind(id, Panel::Game);
         let valid = (1..WindowId::MAX).contains(&self.next_id)
             && (MIN_ZOOM..=MAX_ZOOM).contains(&self.zoom)
             && self.pan.x.is_finite()
@@ -895,8 +1168,23 @@ impl Board {
                         Content::Explorer { directory } => {
                             directory.as_ref().is_none_or(|path| path.is_absolute())
                         }
+                        Content::AudioRecorder { clip } => clip
+                            .as_ref()
+                            .is_none_or(|path| path.is_absolute() && engine::audio::is_wav(path)),
+                        Content::Clip2Midi { clip } => clip
+                            .as_ref()
+                            .is_none_or(|path| path.is_absolute() && engine::audio::is_wav(path)),
+                        Content::Midi { clip } => clip.as_ref().is_none_or(|path| {
+                            path.is_absolute() && engine::audio::is_midi_clip(path)
+                        }),
+                        Content::Sampler { clip } => clip.as_ref().is_none_or(|path| {
+                            path.is_absolute()
+                                && (engine::audio::is_wav(path)
+                                    || engine::audio::is_sampler_patch(path))
+                        }),
                     }
-            });
+            })
+            && self.validate_cables();
         if valid {
             Ok(())
         } else {
@@ -1247,9 +1535,103 @@ mod tests {
         board.set_bounds(game, Bounds::new(80.0, 90.0, 440.0, 380.0));
         board.set_enabled(game, false);
         board.set_bounds(other, Bounds::new(250.0, 190.0, 530.0, 350.0));
-        assert_eq!(board.game_at(Point::new(160.0, 106.0)), Some(game));
-        assert_eq!(board.game_at(Point::new(328.0, 270.0)), None);
+        assert_eq!(board.target_at(RefKind::Game, Point::new(160.0, 106.0)), Some(game));
+        assert_eq!(board.target_at(RefKind::Game, Point::new(328.0, 270.0)), None);
         board.raise(game);
-        assert_eq!(board.game_at(Point::new(328.0, 270.0)), Some(game));
+        assert_eq!(board.target_at(RefKind::Game, Point::new(328.0, 270.0)), Some(game));
+    }
+
+    #[test]
+    fn audio_graph_cables_validate_signals_fan_out_cycles_and_persist() {
+        let staging = Staging::new().unwrap();
+        let path = staging.0.join("board.json");
+        let view = viewport(SurfaceSize::new(1400, 900));
+        let mut board = Board::default();
+        let recorder = board.add(Panel::AudioRecorder, view);
+        let converter = board.add(Panel::Clip2Midi, view);
+        let midi = board.add(Panel::Midi, view);
+        let sampler_a = board.add(Panel::Sampler, view);
+        let sampler_b = board.add(Panel::Sampler, view);
+
+        // Audio panels use signal I/O nubs, not header target dropdowns.
+        assert!(board.window(converter).unwrap().target_button().is_none());
+        assert!(board.window(midi).unwrap().target_button().is_none());
+        assert!(board.window(sampler_a).unwrap().target_button().is_none());
+
+        // AudioRecorder.out -> Clip2Midi.in & Sampler A.audio (fan-out from one output).
+        assert!(board.connect_cable(
+            PortEndpoint::new(recorder, "out"),
+            PortDirection::Output,
+            PortEndpoint::new(converter, "in"),
+            PortDirection::Input,
+        ));
+        assert!(board.connect_cable(
+            PortEndpoint::new(recorder, "out"),
+            PortDirection::Output,
+            PortEndpoint::new(sampler_a, "audio"),
+            PortDirection::Input,
+        ));
+        // Signal mismatch (Audio -> MIDI) is rejected.
+        assert!(!board.connect_cable(
+            PortEndpoint::new(recorder, "out"),
+            PortDirection::Output,
+            PortEndpoint::new(midi, "in"),
+            PortDirection::Input,
+        ));
+        // Same-direction connection is rejected.
+        assert!(!board.connect_cable(
+            PortEndpoint::new(recorder, "out"),
+            PortDirection::Output,
+            PortEndpoint::new(sampler_a, "out"),
+            PortDirection::Output,
+        ));
+        // Clip2Midi.out -> Midi.in -> fan-out to Sampler A & Sampler B midi inputs.
+        assert!(board.connect_cable(
+            PortEndpoint::new(converter, "out"),
+            PortDirection::Output,
+            PortEndpoint::new(midi, "in"),
+            PortDirection::Input,
+        ));
+        assert!(board.connect_cable(
+            PortEndpoint::new(midi, "out"),
+            PortDirection::Output,
+            PortEndpoint::new(sampler_a, "midi"),
+            PortDirection::Input,
+        ));
+        assert!(board.connect_cable(
+            PortEndpoint::new(midi, "out"),
+            PortDirection::Output,
+            PortEndpoint::new(sampler_b, "midi"),
+            PortDirection::Input,
+        ));
+        // Cycle prevention: Midi B -> Midi A -> Midi B rejected.
+        let midi_b = board.add(Panel::Midi, view);
+        assert!(board.connect_cable(
+            PortEndpoint::new(midi, "out"),
+            PortDirection::Output,
+            PortEndpoint::new(midi_b, "in"),
+            PortDirection::Input,
+        ));
+        assert!(!board.connect_cable(
+            PortEndpoint::new(midi_b, "out"),
+            PortDirection::Output,
+            PortEndpoint::new(midi, "in"),
+            PortDirection::Input,
+        ));
+
+        assert_eq!(board.connected_sources(converter, "in").len(), 1);
+        assert_eq!(board.connected_targets(midi, "out").len(), 3);
+
+        // Save/load roundtrip preserves all cables and passes validation.
+        board.save(&path).unwrap();
+        let mut reopened = Board::load(&path).unwrap().unwrap();
+        assert_eq!(reopened.cables(), board.cables());
+
+        // Closing a window cleans up its incident cables while leaving unrelated cables intact.
+        reopened.close(recorder);
+        assert!(reopened.connected_sources(converter, "in").is_empty());
+        assert!(reopened.connected_sources(sampler_a, "audio").is_empty());
+        assert_eq!(reopened.connected_sources(midi, "in").len(), 1);
+        assert_eq!(reopened.connected_targets(midi, "out").len(), 3);
     }
 }

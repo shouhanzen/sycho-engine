@@ -1,3 +1,15 @@
 [workspace]
 members = ["engine", "editor", "games/tetree"]
 resolver = "2"
+
+# Keep neural-network inference fast even in debug editor builds (`./go.sh --editor`).
+[profile.dev.package.tract-core]
+opt-level = 3
+[profile.dev.package.tract-linalg]
+opt-level = 3
+[profile.dev.package.tract-data]
+opt-level = 3
+[profile.dev.package.matrixmultiply]
+opt-level = 3
+[profile.dev.package.ndarray]
+opt-level = 3

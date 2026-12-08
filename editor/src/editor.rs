@@ -16,6 +16,7 @@ use winit::platform::run_return::EventLoopExtRunReturn;
 use winit::window::WindowBuilder;
 
 mod art;
+mod audio;
 mod board;
 mod bookmarks;
 mod canvas;
@@ -23,10 +24,12 @@ mod connection;
 mod explorer;
 mod interaction;
 mod level;
+mod panel;
 mod profiler;
 mod render;
 mod target;
 mod text;
+mod ui;
 mod workspace;
 
 use board::{Board, Content, Point};
@@ -211,12 +214,7 @@ pub fn run(
                         if input.gesture.is_none()
                             || matches!(
                                 input.gesture,
-                                Some(
-                                    Gesture::Target { .. }
-                                        | Gesture::PanAsset { .. }
-                                        | Gesture::PaintLevel(_)
-                                        | Gesture::ResizeLevel { .. }
-                                )
+                                Some(Gesture::Target { .. } | Gesture::Panel { .. })
                             ) =>
                     {
                         input.pointer(&mut workspace, None, display)
@@ -297,14 +295,7 @@ pub fn run(
                         || hovered != input.hovered_transport(&workspace.board)
                         || matches!(
                             input.gesture,
-                            Some(
-                                Gesture::Scrub { .. }
-                                    | Gesture::Volume(_)
-                                    | Gesture::Target { .. }
-                                    | Gesture::PanAsset { .. }
-                                    | Gesture::PaintLevel(_)
-                                    | Gesture::ResizeLevel { .. }
-                            )
+                            Some(Gesture::Target { .. } | Gesture::Panel { .. })
                         ))
                 {
                     window.request_redraw();
@@ -371,6 +362,9 @@ pub fn run(
                 }
                 input.flush_seek(&workspace, false);
                 workspace.cleanup();
+                if input.audio.poll() {
+                    window.request_redraw();
+                }
                 if save_at.is_some_and(|at| Instant::now() >= at) {
                     save_board(path, &workspace.board, &mut saved);
                     save_at = None;

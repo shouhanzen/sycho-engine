@@ -1,7 +1,12 @@
+mod audio;
 mod blit;
+mod cables;
 mod panels;
+pub(super) mod ui;
 
+use audio::{draw_clip2midi, draw_midi, draw_recorder, draw_sampler};
 use blit::GameBlit;
+use cables::{draw_cable_drag, draw_cables, draw_panel_ports};
 use panels::{
     draw_asset_panel, draw_bookmark_popup, draw_explorer, draw_game, draw_grip, draw_level_editor,
     draw_panel_menu, draw_reset_prompt, draw_target_button, draw_target_drag, draw_target_menu,
@@ -23,6 +28,7 @@ use engine::tilesets::Tilesets;
 use engine::ui::Rect;
 use pixels::{Pixels, PixelsContext, wgpu};
 
+use super::audio::AudioChrome;
 use super::board::{
     Board, Bounds, Panel, PanelMenu, PanelWindow, Point, TITLE_HEIGHT, TimelineResetLayout,
     Transport, WindowId, fullscreen_exit_button, viewport,
@@ -217,6 +223,7 @@ pub(super) struct Chrome {
     pub picked_tile: Option<art::Pick>,
     pub level_tilesets: BTreeMap<WindowId, Arc<Tilesets>>,
     pub assets: BTreeMap<WindowId, art::AssetView>,
+    pub audio: AudioChrome,
     pub explorers: BTreeMap<WindowId, Explorer>,
     pub active_explorer: Option<WindowId>,
     pub fullscreen: Option<FullscreenChrome>,
@@ -270,6 +277,7 @@ impl Canvas {
         chrome: &Chrome,
         surface: SurfaceSize,
         drag: Option<target::Drag>,
+        cable_drag: Option<&target::CableDrag>,
         frames: &BTreeMap<WindowId, Preview>,
         histories: &Histories,
         profile_keys: Vec<FrameKey>,
@@ -359,9 +367,14 @@ impl Canvas {
                 shared_previews.push(frame.clone());
             }
         }
-        if let Some(drag) = drag {
+        if drag.is_some() || cable_drag.is_some() {
             self.feedback.begin_frame(surface);
-            draw_target_drag(&mut self.feedback, chrome, grid, drag);
+            if let Some(drag) = drag {
+                draw_target_drag(&mut self.feedback, chrome, grid, drag);
+            }
+            if let Some(cable_drag) = cable_drag {
+                draw_cable_drag(&mut self.feedback, chrome, grid, cable_drag);
+            }
             self.feedback
                 .render_overlay(encoder, target, &context.device, &context.queue);
         }
@@ -563,6 +576,8 @@ fn draw_board(
         y += spacing;
     }
 
+    draw_cables(&mut paint);
+
     for panel in board.windows() {
         if panel.kind() == Panel::LevelEditor {
             draw_level_editor(&mut paint, panel, chrome, screen);
@@ -633,6 +648,10 @@ fn draw_board(
                     );
                 }
             }
+            Panel::AudioRecorder => draw_recorder(&mut paint, panel, &chrome.audio),
+            Panel::Clip2Midi => draw_clip2midi(&mut paint, panel, &chrome.audio),
+            Panel::Midi => draw_midi(&mut paint, panel, &chrome.audio),
+            Panel::Sampler => draw_sampler(&mut paint, panel, &chrome.audio),
         }
         if let Some(button) = panel.target_button() {
             draw_target_button(&mut paint, board, panel, button);
@@ -658,6 +677,7 @@ fn draw_board(
         {
             draw_grip(&mut paint, bounds);
         }
+        draw_panel_ports(&mut paint, chrome, panel);
     }
     if let Some(panel) = chrome.dock_target.and_then(|id| board.window(id)) {
         let bounds = panel.bounds;
@@ -774,6 +794,7 @@ mod tests {
             picked_tile: None,
             level_tilesets: BTreeMap::new(),
             assets: BTreeMap::new(),
+            audio: AudioChrome::default(),
             explorers: BTreeMap::new(),
             active_explorer: None,
             fullscreen: None,

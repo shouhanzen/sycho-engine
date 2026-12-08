@@ -8,7 +8,7 @@ name = "overseer"
 path = "src/main.rs"
 
 [dependencies]
-engine = { path = "../engine" }
+engine = { path = "../engine", features = ["ml-pitch"] }
 ab_glyph = "0.2"
 bytemuck = { version = "1", features = ["derive"] }
 pixels = "0.13"

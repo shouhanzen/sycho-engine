@@ -1,4 +1,5 @@
-use super::board::{Board, Bounds, Panel, Point, WindowId};
+use super::board::{Board, Bounds, Panel, Point, PortEndpoint, WindowId};
+use super::panel::{PortDirection, SignalKind};
 use engine::surface::SurfaceSize;
 
 #[derive(Clone, PartialEq)]
@@ -21,6 +22,7 @@ impl Menu {
 
     pub fn new(board: &Board, source: WindowId, size: SurfaceSize, offset: usize) -> Option<Self> {
         let window = board.window(source)?;
+        let expected = window.kind().ref_target()?;
         let anchor = board.project(window.target_button()?);
         let mut rows = vec![Choice {
             target: None,
@@ -30,10 +32,10 @@ impl Menu {
             board
                 .windows()
                 .rev()
-                .filter(|window| window.kind() == Panel::Game)
+                .filter(|window| window.kind().provides_ref(expected))
                 .map(|window| {
                     let title = window.title();
-                    let label = if window.project().is_none() {
+                    let label = if window.kind() == Panel::Game && window.project().is_none() {
                         format!("{title} · {}", window.id)
                     } else {
                         board.window_label(window)
@@ -72,7 +74,7 @@ impl Menu {
             offset: offset.min(rows.len() - visible),
             rows,
             visible,
-            selected: window.attached_game(),
+            selected: window.attached_target(),
         })
     }
 
@@ -102,6 +104,15 @@ pub(super) struct Drag {
     pub pointer: Point,
     pub hovered: Option<WindowId>,
     pub phase: u8,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct CableDrag {
+    pub anchor: PortEndpoint,
+    pub direction: PortDirection,
+    pub signal: SignalKind,
+    pub pointer: Point,
+    pub hovered: Option<(PortEndpoint, PortDirection)>,
 }
 
 #[cfg(test)]

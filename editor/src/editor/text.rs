@@ -45,7 +45,7 @@ fn fragment(input: Vertex) -> @location(0) vec4<f32> {
 }
 "#;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
     Title,
     Label,

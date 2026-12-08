@@ -1,3 +1,27 @@
+#[cfg(feature = "ml-pitch")]
+pub mod basic_pitch;
+pub mod clip;
+pub mod clip2midi;
+pub mod host;
+pub mod midi;
+pub mod synth;
+
+#[cfg(feature = "ml-pitch")]
+pub use basic_pitch::{
+    ActivationHeatmap, BasicPitchActivations, analyze_basic_pitch, decode_basic_pitch,
+    transcribe_basic_pitch,
+};
+pub use clip::{AudioClip, is_wav};
+pub use clip2midi::{
+    Clip2MidiConfig, ConversionMode, convert_clip_to_midi, detect_onsets, detect_pitch_yin,
+    has_ml_pitch,
+};
+pub use host::AudioHost;
+pub use midi::{MidiClip, NoteEvent, hz_to_midi_f32, is_black_key, is_midi_clip, midi_to_hz, note_name};
+pub use synth::{
+    Adsr, Instrument, PreviewSynth, SamplerInstrument, SamplerMode, SamplerPatch, is_sampler_patch,
+};
+
 use std::f32::consts::TAU;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -68,9 +68,11 @@ impl Interaction {
             }
             return;
         }
-        if self.gesture.is_some_and(|gesture| {
-            matches!(gesture, Gesture::Target { .. }) || gesture.level().is_some()
-        }) {
+        if self
+            .gesture
+            .is_some_and(|gesture| matches!(gesture, Gesture::Target { .. }))
+            || self.captured_level().is_some()
+        {
             if key == Escape && state == ElementState::Pressed {
                 self.end_gesture(workspace, display, false);
             }

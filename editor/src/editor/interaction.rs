@@ -7,21 +7,22 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use engine::embedded::{EditorEvent, TimelineStatus};
-use engine::tiles::GridSize;
 use engine::timeline::TimelineCommand;
 use winit::event::{ModifiersState, MouseButton, VirtualKeyCode};
 use winit::event_loop::ControlFlow;
 use winit::window::CursorIcon;
 
+use super::audio::AudioStudio;
 use super::board::{
-    Board, Bounds, Edges, GameHeader, Panel, PanelMenu, Point, TITLE_HEIGHT, TimelineLayout,
-    Transport, WindowId, fullscreen_exit_button, viewport,
+    Board, Bounds, Edges, GameHeader, Panel, PanelMenu, Point, PortEndpoint, TITLE_HEIGHT,
+    TimelineLayout, Transport, WindowId, fullscreen_exit_button, viewport,
 };
 use super::canvas::{Chrome, FullscreenChrome, GameChrome};
 use super::connection::Snapshot;
-use super::explorer::{Explorer, Layout as ExplorerLayout, Mode as ExplorerMode};
-use super::profiler::ProfileLayout;
-use super::render::{FrameRequest, Preview, ProfileClick};
+use super::explorer::Explorer;
+use super::panel::{EditorPanel, PortDirection, SignalKind};
+use super::profiler::ProfilerPanel;
+use super::render::{FrameRequest, Preview};
 use super::workspace::{Display, Workspace};
 use super::{art, bookmarks, level, target};
 
@@ -51,46 +52,42 @@ pub(super) enum Gesture {
         bounds: Bounds,
         edges: Edges,
     },
-    Zoom(WindowId),
-    Volume(WindowId),
-    PaintLevel(WindowId),
-    PanAsset {
-        id: WindowId,
-        button: MouseButton,
-        origin: Point,
-        pan: Point,
-    },
-    ResizeLevel {
-        id: WindowId,
-        origin: Point,
-        size: GridSize,
-        edges: Edges,
-    },
     Target {
         id: WindowId,
         start: Point,
         since: Option<Instant>,
     },
-    Scrub {
-        timeline: WindowId,
-        game: WindowId,
+    Cable {
+        window: WindowId,
+        port: &'static str,
+        direction: PortDirection,
+        signal: SignalKind,
+    },
+    /// Opaque pointer capture owned by a panel; the Board Shell routes move/up directly to it.
+    Panel {
+        id: WindowId,
+        button: MouseButton,
     },
 }
 
 impl Gesture {
-    pub(super) fn level(self) -> Option<WindowId> {
-        match self {
-            Self::PaintLevel(id) | Self::ResizeLevel { id, .. } => Some(id),
-            _ => None,
-        }
-    }
-
     pub(super) fn button(self) -> MouseButton {
         match self {
-            Self::Pan { button, .. } | Self::PanAsset { button, .. } => button,
+            Self::Pan { button, .. } | Self::Panel { button, .. } => button,
             _ => MouseButton::Left,
         }
     }
+}
+
+/// Panel-internal pointer capture tag (panels own their drag state; Board Shell only routes events).
+#[derive(Clone, Copy)]
+pub(super) enum PanelCapture {
+    /// Delegated to any `EditorPanel` controller (`AudioStudio`, `Assets`, `ProfilerPanel`, ...).
+    Delegated,
+    GameZoom,
+    GameVolume,
+    TimelineScrub { game: WindowId },
+    Level,
 }
 
 pub(super) enum GameKeyRoute {
@@ -119,10 +116,11 @@ pub(super) struct FullscreenGame {
 pub(super) struct Interaction {
     pub(super) cursor: Option<Point>,
     pub(super) focused: Option<WindowId>,
-    pub(super) profile_clicks: BTreeMap<WindowId, ProfileClick>,
+    pub(super) profiler: ProfilerPanel,
     pub(super) preview_buttons: Vec<MouseButton>,
     pub(super) preview_keys: HashMap<VirtualKeyCode, GameKeyRoute>,
     pub(super) gesture: Option<Gesture>,
+    pub(super) panel_capture: Option<(WindowId, PanelCapture)>,
     pub(super) drag_ms: Option<(WindowId, u64)>,
     pub(super) pending_seek: Option<(WindowId, u64)>,
     pub(super) last_seek: Option<Instant>,
@@ -142,11 +140,51 @@ pub(super) struct Interaction {
     pub(super) last_level: Option<WindowId>,
     pub(super) picked_tile: Option<art::Pick>,
     pub(super) assets: art::Assets,
+    pub(super) audio: AudioStudio,
     pub(super) last_asset_directory: Option<PathBuf>,
 }
 
 
 impl Interaction {
+    pub(super) fn capture_panel(
+        &mut self,
+        id: WindowId,
+        button: MouseButton,
+        capture: PanelCapture,
+    ) {
+        self.gesture = Some(Gesture::Panel { id, button });
+        self.panel_capture = Some((id, capture));
+    }
+
+    pub(super) fn captured_level(&self) -> Option<WindowId> {
+        match self.panel_capture {
+            Some((id, PanelCapture::Level)) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn panel_controller(&self, kind: Panel) -> Option<&dyn EditorPanel> {
+        match kind {
+            Panel::AudioRecorder | Panel::Clip2Midi | Panel::Midi | Panel::Sampler => {
+                Some(&self.audio)
+            }
+            Panel::TileAtlas | Panel::TextureInspector => Some(&self.assets),
+            Panel::Profiler => Some(&self.profiler),
+            _ => None,
+        }
+    }
+
+    pub(super) fn panel_controller_mut(&mut self, kind: Panel) -> Option<&mut dyn EditorPanel> {
+        match kind {
+            Panel::AudioRecorder | Panel::Clip2Midi | Panel::Midi | Panel::Sampler => {
+                Some(&mut self.audio)
+            }
+            Panel::TileAtlas | Panel::TextureInspector => Some(&mut self.assets),
+            Panel::Profiler => Some(&mut self.profiler),
+            _ => None,
+        }
+    }
+
     pub(super) fn fullscreen_game(&self) -> Option<WindowId> {
         self.fullscreen.as_ref().map(|fullscreen| fullscreen.id)
     }
@@ -202,14 +240,20 @@ impl Interaction {
         }
     }
 
-    pub(super) fn target_at(&self, board: &Board, display: Display) -> Option<WindowId> {
+    pub(super) fn target_at(
+        &self,
+        board: &Board,
+        source: WindowId,
+        display: Display,
+    ) -> Option<WindowId> {
         let point = self.cursor?;
         if !viewport(display.logical()).contains(point)
             || PanelMenu::new(display.logical()).button.contains(point)
         {
             return None;
         }
-        board.game_at(board.world_at(point))
+        let expected = board.window(source)?.kind().ref_target()?;
+        board.target_at(expected, board.world_at(point))
     }
 
     pub(super) fn focus(&mut self, workspace: &Workspace, id: Option<WindowId>, window_focused: bool) {
@@ -260,11 +304,10 @@ impl Interaction {
             let editor = self.levels.entry(panel.id).or_default();
             if let Some(replaced) = editor.sync(target) {
                 if replaced
-                    && self
-                        .gesture
-                        .is_some_and(|gesture| gesture.level() == Some(panel.id))
+                    && matches!(self.panel_capture, Some((id, PanelCapture::Level)) if id == panel.id)
                 {
                     self.gesture = None;
+                    self.panel_capture = None;
                 }
                 changed = true;
             }
@@ -395,9 +438,17 @@ impl Interaction {
             };
         }
         let edges = match self.gesture {
-            Some(Gesture::Resize { edges, .. } | Gesture::ResizeLevel { edges, .. }) => Some(edges),
-            Some(Gesture::PaintLevel(_)) => return CursorIcon::Crosshair,
-            Some(Gesture::PanAsset { .. }) => return CursorIcon::Grabbing,
+            Some(Gesture::Resize { edges, .. }) => Some(edges),
+            Some(Gesture::Panel { id, .. }) => match self.panel_capture {
+                Some((_, PanelCapture::Level)) => {
+                    return self
+                        .levels
+                        .get(&id)
+                        .and_then(level::Editor::active_cursor)
+                        .unwrap_or(CursorIcon::Grabbing);
+                }
+                _ => return CursorIcon::Grabbing,
+            },
             Some(_) => return CursorIcon::Grabbing,
             None => {
                 let Some(point) = self.cursor else {
@@ -427,6 +478,9 @@ impl Interaction {
                     return CursorIcon::Hand;
                 }
                 let world = workspace.board.world_at(point);
+                if workspace.board.port_at(world).is_some() {
+                    return CursorIcon::Hand;
+                }
                 let Some(panel) = self
                     .panel_at(&workspace.board, world)
                     .and_then(|id| workspace.board.window(id))
@@ -440,28 +494,13 @@ impl Interaction {
                 if has_picker {
                     return CursorIcon::Hand;
                 }
-                if panel.kind() == Panel::Explorer {
-                    let layout = ExplorerLayout::new(panel.bounds);
-                    if layout.path.contains(world)
-                        || layout.name.contains(world)
-                            && self
-                                .explorers
-                                .get(&panel.id)
-                                .is_some_and(|explorer| explorer.mode == ExplorerMode::Create)
-                    {
-                        return CursorIcon::Text;
-                    }
-                    if panel.close_button().contains(world)
-                        || layout.up.contains(world)
-                        || layout.list.contains(world)
-                        || layout.sidebar.contains(world)
-                        || layout.confirm.contains(world)
-                    {
-                        return CursorIcon::Hand;
-                    }
-                    if panel.owner.is_some() {
-                        return CursorIcon::Default;
-                    }
+                if panel.kind() == Panel::Explorer
+                    && let Some(cursor) = self
+                        .explorers
+                        .get(&panel.id)
+                        .and_then(|explorer| explorer.cursor(panel, world))
+                {
+                    return cursor;
                 }
                 if panel.close_button().contains(world)
                     || panel
@@ -495,28 +534,13 @@ impl Interaction {
                     }
                 }
                 if let Some(editor) = self.levels.get(&panel.id) {
-                    let layout = editor.layout(panel);
-                    if editor.size().is_some()
-                        && (layout.paint.contains(world) || layout.erase.contains(world))
-                    {
-                        return CursorIcon::Hand;
-                    }
-                    if layout.toolbar.contains(world) {
-                        return CursorIcon::Grab;
-                    }
-                    if editor.selected() {
-                        if let Some(edges) = layout.resize_edges(world, workspace.board.zoom) {
-                            return resize_cursor(edges);
-                        }
-                        return CursorIcon::Crosshair;
-                    }
-                    return CursorIcon::Hand;
+                    return editor.cursor(panel, world, workspace.board.zoom);
                 }
-                if panel.kind() == Panel::Profiler {
-                    let layout = ProfileLayout::new(panel.bounds);
-                    if layout.live.contains(world) || layout.graph.contains(world) {
-                        return CursorIcon::Hand;
-                    }
+                if let Some(cursor) = self
+                    .panel_controller(panel.kind())
+                    .and_then(|ctrl| ctrl.cursor(panel.id, panel.bounds, world))
+                {
+                    return cursor;
                 }
                 let outer = workspace
                     .board
@@ -603,7 +627,7 @@ impl Interaction {
                 }),
                 Some(pointer),
             ) => {
-                let hovered = self.target_at(&workspace.board, display);
+                let hovered = self.target_at(&workspace.board, id, display);
                 if hovered.is_some() {
                     redraw_at = redraw_at
                         .into_iter()
@@ -619,6 +643,42 @@ impl Interaction {
             }
             _ => None,
         };
+        let cable_drag = match (self.gesture, self.cursor) {
+            (
+                Some(Gesture::Cable {
+                    window,
+                    port,
+                    direction,
+                    signal,
+                }),
+                Some(pointer),
+            ) => {
+                let hovered = workspace
+                    .board
+                    .port_at(workspace.board.world_at(pointer))
+                    .filter(|hit| {
+                        hit.window != window && hit.direction != direction && hit.signal == signal
+                    })
+                    .map(|hit| (PortEndpoint::new(hit.window, hit.port), hit.direction));
+                Some(target::CableDrag {
+                    anchor: PortEndpoint::new(window, port),
+                    direction,
+                    signal,
+                    pointer,
+                    hovered,
+                })
+            }
+            _ => None,
+        };
+        self.audio.sync(&workspace.board);
+        self.profiler.sync(&workspace.board);
+        if self.audio.is_animating() {
+            redraw_at = redraw_at
+                .into_iter()
+                .chain(Some(now + ANIMATION_INTERVAL))
+                .min();
+        }
+        let audio = self.audio.chrome(&workspace.board);
         let chrome = Chrome {
             board: workspace.board.clone(),
             size: display.logical(),
@@ -650,6 +710,7 @@ impl Interaction {
             picked_tile: self.picked_tile.clone(),
             level_tilesets: self.assets.level_tilesets.clone(),
             assets: self.assets.panels.clone(),
+            audio,
             explorers: self.explorers.clone(),
             active_explorer: self.active_explorer,
             fullscreen,
@@ -658,9 +719,10 @@ impl Interaction {
             FrameRequest {
                 chrome,
                 target_drag,
+                cable_drag,
                 surface: display.surface,
                 previews,
-                profile_clicks: std::mem::take(&mut self.profile_clicks),
+                profile_clicks: self.profiler.take_clicks(),
             },
             redraw_at,
         )
