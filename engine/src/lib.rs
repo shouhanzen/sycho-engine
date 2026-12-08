@@ -1,25 +1,45 @@
+//! Sycho Engine: deterministic 2D game runtime, rendering, timelines, and tooling support.
+
+// Core game runtime & simulation
 pub mod app;
 pub mod audio;
-pub mod embedded;
-pub mod gpu_timer;
 pub mod graphics;
 pub mod input;
 pub mod launch;
-mod offscreen;
 pub mod persistence;
-pub mod pixels_renderer;
-pub mod profiling;
-pub mod recording;
-pub mod regression;
-pub mod reload;
-#[cfg(target_os = "macos")]
-pub mod shared_surface;
 pub mod slider;
 pub mod surface;
 pub mod tiles;
 pub mod tilesets;
 pub mod timeline;
 pub mod ui;
+
+// Rendering backends, recording, profiling & testing utilities
+pub mod gpu_timer;
+mod offscreen;
+pub mod pixels_renderer;
+pub mod profiling;
+pub mod recording;
+pub mod regression;
+
+// Editor/overseer transport & live-reload plumbing
+pub mod embedded;
+pub mod reload;
+#[cfg(target_os = "macos")]
+pub mod shared_surface;
+
+/// Common types for building a Sycho game.
+pub mod prelude {
+    pub use crate::app::{
+        AppConfig, AppContext, GameApp, InputFrame, RunConfig, TimelineGame, parse_timeline_cli,
+        run_game,
+    };
+    pub use crate::graphics::{Color, Renderer2d};
+    pub use crate::launch::project_timeline;
+    pub use crate::surface::SurfaceSize;
+    pub use crate::timeline::StateSchema;
+    pub use crate::ui::Rect;
+}
 
 pub trait GameLogic {
     type State;

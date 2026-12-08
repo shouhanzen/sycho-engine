@@ -16,38 +16,19 @@ use serde::{Deserialize, Serialize};
 use crate::{graphics::Image, surface::SurfaceSize, tiles::Cell, ui::Rect};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum AtlasRef {
-    File { atlas_path: PathBuf },
-    Legacy { atlas: String },
+pub struct AtlasRef {
+    pub atlas_path: PathBuf,
 }
 
 impl AtlasRef {
     pub fn key(&self, level_directory: &Path) -> AssetKey {
-        match self {
-            Self::File { atlas_path } => {
-                AssetKey::Atlas(normalize(&level_directory.join(atlas_path)))
-            }
-            Self::Legacy { atlas } => AssetKey::Legacy {
-                manifest: normalize(&level_directory.join("../assets/tilesets.json")),
-                name: atlas.clone(),
-            },
-        }
+        AssetKey::Atlas(normalize(&level_directory.join(&self.atlas_path)))
     }
 
     pub(crate) fn valid(&self) -> bool {
-        match self {
-            Self::File { atlas_path } => {
-                is_atlas(atlas_path) && atlas_path.is_relative() && !atlas_path.has_root()
-            }
-            Self::Legacy { atlas } => {
-                !atlas.is_empty()
-                    && atlas.len() <= 80
-                    && atlas
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-            }
-        }
+        is_atlas(&self.atlas_path)
+            && self.atlas_path.is_relative()
+            && !self.atlas_path.has_root()
     }
 }
 
@@ -178,7 +159,7 @@ pub fn relative_atlas(level_directory: &Path, definition: &Path) -> Option<Atlas
     for part in to {
         path.push(part.as_os_str());
     }
-    Some(AtlasRef::File { atlas_path: path })
+    Some(AtlasRef { atlas_path: path })
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
@@ -330,31 +311,23 @@ mod tests {
         fs::write(&file, definition(2)).unwrap();
         write_image(&png, [200, 10, 10, 255]);
 
-        let legacy_manifest = temp.0.join("assets/tilesets.json");
-        fs::create_dir_all(legacy_manifest.parent().unwrap()).unwrap();
-        fs::write(
-            &legacy_manifest,
-            br#"{"old":{"texture":"../ground.png","tile_width":2,"tile_height":2}}"#,
-        )
-        .unwrap();
         let directory = temp.0.join("levels");
-        let legacy: TileRef =
-            serde_json::from_str(r#"{"atlas":"old","tile":{"x":0,"y":0}}"#).unwrap();
         let tile = TileRef {
             source: relative_atlas(&directory, &file).unwrap(),
             tile: Cell::new(0, 0),
         };
-        let legacy_key = legacy.source.key(&directory);
         let key = tile.source.key(&directory);
-        let sources = BTreeSet::from([tile.source.clone(), legacy.source.clone()]);
+        let sources = BTreeSet::from([tile.source.clone()]);
         let mut watch = AssetWatch::default();
-        watch.watch(BTreeSet::from([key.clone(), legacy_key.clone()]));
+        watch.watch(BTreeSet::from([key.clone()]));
         let original = wait_for(&mut watch, &key, |value| value.atlas.is_some())
             .atlas
             .unwrap();
-        wait_for(&mut watch, &legacy_key, |value| value.atlas.is_some());
         let read = |watch: &AssetWatch| Tilesets::from_watch(&directory, &sources, watch);
-        assert_eq!(pixels(&read(&watch), &tile), pixels(&read(&watch), &legacy));
+        assert_eq!(
+            pixels(&read(&watch), &tile).as_slice(),
+            [200, 10, 10, 255].repeat(4)
+        );
 
         fs::write(&png, b"partial write").unwrap();
         let partial = wait_for(&mut watch, &key, |value| value.error.is_some());

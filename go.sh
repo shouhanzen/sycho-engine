@@ -391,7 +391,7 @@ case "$ACTION" in
 
   --start|--restart)
     if [[ "$WATCH" == "true" ]]; then
-      LAUNCH=(cargo run -p engine --bin overseer ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} --)
+      LAUNCH=(cargo run -p editor --bin overseer ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} --)
       if [[ "$EDITOR" == "true" ]]; then
         LAUNCH+=(--editor)
       else

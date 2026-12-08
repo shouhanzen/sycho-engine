@@ -1,7 +1,7 @@
 use std::{
     env,
     ffi::OsString,
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -17,33 +17,6 @@ pub fn runtime_directory() -> Option<PathBuf> {
 /// Durable recording location shared by the standalone game and the editor.
 pub fn project_timeline(project: &Path, binary: &str) -> PathBuf {
     project.join(".sycho/timelines").join(binary)
-}
-
-/// Relocate a legacy default recording only while no process is using it.
-pub fn migrate_timeline(old: &Path, new: &Path) -> io::Result<()> {
-    if new.exists() || !old.is_dir() {
-        return Ok(());
-    }
-    let lock = match fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(old.join("writer.lock"))
-    {
-        Ok(lock) => lock,
-        Err(err) if err.kind() == io::ErrorKind::NotFound && new.is_dir() => return Ok(()),
-        Err(err) => return Err(err),
-    };
-    lock.try_lock().map_err(|err| {
-        io::Error::other(format!(
-            "close the game before moving the recording at {}: {err}",
-            old.display()
-        ))
-    })?;
-    if !new.exists() {
-        fs::create_dir_all(new.parent().expect("project timeline has a parent"))?;
-        fs::rename(old, new)?;
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -197,34 +170,6 @@ fn parse_timeline_args(mut args: impl Iterator<Item = OsString>) -> io::Result<T
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn timeline_migration_preserves_contents_and_requires_an_idle_recording() {
-        let root = env::temp_dir().join(format!(
-            "sycho-timeline-migration-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let old = root.join("target/timelines/headful");
-        let new = project_timeline(&root.join("games/tetree"), "headful");
-        fs::create_dir_all(&old).unwrap();
-        fs::write(old.join("head.json"), b"checkpoint").unwrap();
-        let lock = fs::File::create(old.join("writer.lock")).unwrap();
-        lock.try_lock().unwrap();
-        assert!(migrate_timeline(&old, &new).is_err());
-        assert!(old.is_dir() && !new.exists());
-        drop(lock);
-        migrate_timeline(&old, &new).unwrap();
-        assert!(!old.exists());
-        assert_eq!(fs::read(new.join("head.json")).unwrap(), b"checkpoint");
-        fs::create_dir_all(&old).unwrap();
-        migrate_timeline(&old, &new).unwrap();
-        assert!(old.is_dir());
-        fs::remove_dir_all(&root).unwrap();
-    }
 
     #[test]
     fn recording_defaults_on_and_can_be_disabled_for_standalone_play() {

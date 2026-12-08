@@ -72,12 +72,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let default_directory = engine::launch::project_timeline(project, "headful");
-    if cli.uses_default_timeline() {
-        engine::launch::migrate_timeline(
-            &project.join("../../target/timelines/headful"),
-            &default_directory,
-        )?;
-    }
     if let Some(output) = cli.export_video.as_ref() {
         let directory = cli.timeline_path().unwrap_or(&default_directory);
         export_video(directory, output)?;

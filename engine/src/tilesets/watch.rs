@@ -7,7 +7,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use serde::Deserialize;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
@@ -20,7 +19,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(160);
 pub enum AssetKey {
     Atlas(PathBuf),
     Texture(PathBuf),
-    Legacy { manifest: PathBuf, name: String },
 }
 
 #[derive(Clone, Default)]
@@ -216,38 +214,10 @@ fn load(key: &AssetKey, record: &mut impl FnMut(&Path)) -> Result<AssetValue, Re
             ..AssetValue::default()
         });
     }
-    let (definition, directory) = match key {
-        AssetKey::Atlas(path) => (definition(path, record)?, parent(path)?),
-        AssetKey::Legacy { manifest, name } => {
-            #[derive(Deserialize)]
-            #[serde(untagged)]
-            enum Legacy {
-                Alias { definition: PathBuf },
-                Inline(Definition),
-            }
-            record(manifest);
-            let mut entries: BTreeMap<String, Legacy> =
-                read_json(manifest).map_err(|err| (manifest.clone(), err))?;
-            let directory = parent(manifest)?;
-            match entries.remove(name) {
-                Some(Legacy::Alias { definition: path }) => {
-                    let path = normalize(&directory.join(path));
-                    (definition(&path, record)?, parent(&path)?)
-                }
-                Some(Legacy::Inline(definition)) => (definition, directory),
-                None => {
-                    return Err((
-                        manifest.clone(),
-                        io::Error::new(
-                            io::ErrorKind::NotFound,
-                            format!("atlas {name:?} is absent"),
-                        ),
-                    ));
-                }
-            }
-        }
-        AssetKey::Texture(_) => unreachable!(),
+    let AssetKey::Atlas(path) = key else {
+        unreachable!();
     };
+    let (definition, directory) = (definition(path, record)?, parent(path)?);
     let path = normalize(&directory.join(&definition.texture));
     let image = texture(&path, record)?;
     let tile_size = SurfaceSize::new(

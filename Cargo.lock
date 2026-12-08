@@ -530,6 +530,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
+name = "editor"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "bytemuck",
+ "engine",
+ "libc",
+ "objc",
+ "pixels",
+ "serde",
+ "serde_json",
+ "winit",
+]
+
+[[package]]
 name = "either"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -548,12 +563,10 @@ dependencies = [
 name = "engine"
 version = "0.1.0"
 dependencies = [
- "ab_glyph",
  "bytemuck",
  "core-foundation",
  "foreign-types",
  "hex",
- "libc",
  "mach2",
  "metal",
  "objc",

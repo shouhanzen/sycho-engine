@@ -30,48 +30,17 @@ enum Level {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(from = "SavedState")]
 struct State {
     level: Level,
     position: [f64; 2],
-    velocity: [f64; 2],
-    grounded: bool,
-    alternate_color: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    viewport: Option<SurfaceSize>,
-}
-
-#[derive(Deserialize)]
-struct SavedState {
-    level: Option<Level>,
-    position: [f64; 2],
     #[serde(default)]
     velocity: [f64; 2],
     #[serde(default)]
     grounded: bool,
     #[serde(default)]
     alternate_color: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     viewport: Option<SurfaceSize>,
-}
-
-impl From<SavedState> for State {
-    fn from(saved: SavedState) -> Self {
-        let legacy = saved.level.is_none();
-        Self {
-            level: saved.level.unwrap_or(Level::Courtyard),
-            // The original starter used pixel positions in its preview.
-            position: if legacy {
-                saved.position.map(|value| value / 20.0)
-            } else {
-                saved.position
-            },
-            velocity: saved.velocity,
-            grounded: saved.grounded,
-            alternate_color: saved.alternate_color,
-            viewport: saved.viewport,
-        }
-    }
 }
 
 #[derive(Default)]
@@ -426,7 +395,7 @@ mod tests {
         let project =
             std::env::temp_dir().join(format!("sycho-platformer-ground-{}", std::process::id()));
         let asset_directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("levels");
-        let reference = |atlas: &str| AtlasRef::File {
+        let reference = |atlas: &str| AtlasRef {
             atlas_path: format!("../assets/tiles/{atlas}.atlas.json").into(),
         };
         let base = LevelBase {
@@ -598,9 +567,11 @@ mod tests {
     }
 
     #[test]
-    fn reads_starter_recordings_and_records_only_changing_state() {
-        let state: State =
-            serde_json::from_str(r#"{"position":[40,60],"alternate_color":true}"#).unwrap();
+    fn records_only_changing_state() {
+        let state: State = serde_json::from_str(
+            r#"{"level":"courtyard","position":[2.0,3.0],"alternate_color":true}"#,
+        )
+        .unwrap();
         assert_eq!(state.position, [2.0, 3.0]);
         assert!(state.alternate_color);
         let serialized = serde_json::to_string(&state).unwrap();

@@ -253,10 +253,7 @@ impl LevelBase {
         for entry in &grid.sprites {
             hash.update(entry.cell.x.to_le_bytes());
             hash.update(entry.cell.y.to_le_bytes());
-            let source = match &entry.sprite.source {
-                AtlasRef::Legacy { atlas } => atlas.as_bytes(),
-                AtlasRef::File { atlas_path } => atlas_path.as_os_str().as_encoded_bytes(),
-            };
+            let source = entry.sprite.source.atlas_path.as_os_str().as_encoded_bytes();
             hash.update((source.len() as u64).to_le_bytes());
             hash.update(source);
             hash.update(entry.sprite.tile.x.to_le_bytes());

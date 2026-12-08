@@ -9,21 +9,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use engine::embedded::{ADDRESS_ENV, DISPLAY_ENV, GPU_PREVIEW_EXIT_CODE, SURFACE_ENV};
-use engine::launch::{RecordingOptions, migrate_timeline, project_timeline};
+use engine::launch::{RecordingOptions, project_timeline};
 use engine::reload::{MANAGED_ENV, RELOAD_EXIT_CODE, RELOAD_REJECTED, RELOAD_REQUEST};
 use engine::surface::DisplayMetrics;
 use serde::Deserialize;
 
-#[path = "overseer/editor.rs"]
 mod editor;
-#[path = "overseer/project.rs"]
 mod project;
 
 use project::Project;
@@ -32,20 +30,25 @@ use editor::{Bridge, Lifecycle, Phase};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const DEBOUNCE: Duration = Duration::from_millis(300);
-const USAGE: &str = "Usage: overseer --editor [--timeline DIR | --fresh] [--release]
+const USAGE: &str = "Usage: overseer --editor [--project PATH] [--timeline DIR | --fresh] [--release]
        overseer --package NAME --bin NAME [--manifest-path PATH] [--watch PATH ...]
                 [--no-recording | --timeline DIR] [--fresh] [--release]";
 
-fn engine_root() -> &'static Path {
+pub(crate) fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("editor crate lives inside the workspace root")
 }
 
-fn tetree() -> Project {
-    Project {
-        manifest: engine_root().join("../games/tetree/Cargo.toml"),
-        package: "tetree".into(),
-        binary: "headful".into(),
-    }
+pub(crate) fn engine_root() -> &'static Path {
+    static ENGINE_ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ENGINE_ROOT.get_or_init(|| workspace_root().join("engine"))
+}
+
+pub(crate) fn default_project() -> Option<Project> {
+    project::discover(workspace_root())
+        .ok()
+        .and_then(|mut projects| projects.drain(..).next())
 }
 
 fn cargo() -> std::ffi::OsString {
@@ -65,6 +68,7 @@ struct Options {
 enum Launch {
     Editor {
         release: bool,
+        project: Option<PathBuf>,
         timeline: Option<PathBuf>,
     },
     Watch(Options),
@@ -74,6 +78,7 @@ impl Launch {
     fn from_args() -> io::Result<Option<Self>> {
         let mut args = env::args_os().skip(1);
         let mut manifest = None;
+        let mut project_path = None;
         let mut package = None;
         let mut binary = None;
         let mut recording = RecordingOptions::default();
@@ -107,6 +112,7 @@ impl Launch {
                     )
                 }
                 "--manifest-path" => manifest = Some(PathBuf::from(value()?).canonicalize()?),
+                "--project" => project_path = Some(PathBuf::from(value()?).canonicalize()?),
                 "--watch" => watch.push(PathBuf::from(value()?)),
                 "--playback" => {
                     return Err(invalid(
@@ -128,17 +134,26 @@ impl Launch {
             return Ok(None);
         }
         if editor {
-            let example = tetree();
-            let default = project_timeline(example.root(), &example.binary);
             let timeline = if recording.uses_default() {
                 None
             } else {
+                let default = project_path
+                    .as_deref()
+                    .and_then(|path| project::discover(path).ok())
+                    .and_then(|mut projects| projects.drain(..).next())
+                    .or_else(default_project)
+                    .map(|project| project_timeline(project.root(), &project.binary))
+                    .unwrap_or_else(|| PathBuf::from("target/timelines/editor"));
                 recording
                     .directory(default)?
                     .map(absolute_path)
                     .transpose()?
             };
-            return Ok(Some(Self::Editor { release, timeline }));
+            return Ok(Some(Self::Editor {
+                release,
+                project: project_path,
+                timeline,
+            }));
         }
         let package = package.ok_or_else(|| invalid("--package is required"))?;
         let binary = binary.ok_or_else(|| invalid("--bin is required"))?;
@@ -146,13 +161,6 @@ impl Launch {
             Some(manifest) => project_timeline(manifest.parent().unwrap(), &binary),
             None => PathBuf::from("target/timelines").join(&binary),
         };
-        if recording.uses_default()
-            && package == "tetree"
-            && let Some(path) = &manifest
-            && path == &tetree().manifest.canonicalize()?
-        {
-            migrate_tetree(&default)?;
-        }
         let timeline = recording
             .directory(default)?
             .map(absolute_path)
@@ -183,22 +191,17 @@ fn absolute_path(path: PathBuf) -> io::Result<PathBuf> {
     Ok(env::current_dir()?.join(path))
 }
 
-fn migrate_tetree(destination: &Path) -> io::Result<()> {
-    migrate_timeline(
-        &engine_root().join("../target/timelines/headful"),
-        destination,
-    )
-}
-
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
 fn main() -> io::Result<()> {
     match Launch::from_args()? {
-        Some(Launch::Editor { release, timeline }) => {
-            editor::run(release, timeline).map_err(|err| io::Error::other(err.to_string()))
-        }
+        Some(Launch::Editor {
+            release,
+            project,
+            timeline,
+        }) => editor::run(release, project, timeline).map_err(|err| io::Error::other(err.to_string())),
         Some(Launch::Watch(options)) => supervise(&options, None, &AtomicBool::new(false)),
         None => Ok(()),
     }
@@ -223,12 +226,6 @@ impl Supervisor {
             let run = || {
                 let mut options = project.options(release, timeline.clone())?;
                 options.runtime.clone_from(&runtime);
-                if project.manifest == tetree().manifest.canonicalize().unwrap_or_default()
-                    && project.binary == "headful"
-                    && timeline.is_none()
-                {
-                    migrate_tetree(options.timeline.as_deref().unwrap())?;
-                }
                 supervise(&options, Some(&bridge), &worker_stop)
             };
             let mut can_start = bridge.lifecycle() == Lifecycle::Enabled;

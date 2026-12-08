@@ -1,5 +1,9 @@
-use super::*;
+use std::io::BufReader;
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
+
+use super::*;
 
 const DENSE_MS: u64 = 2_000;
 const BOOKMARK_RADIUS_MS: u64 = 1_000;

@@ -420,10 +420,7 @@ pub(super) struct Shortcut {
 }
 
 pub(super) fn games() -> PathBuf {
-    crate::engine_root()
-        .parent()
-        .unwrap_or(crate::engine_root())
-        .join("games")
+    crate::workspace_root().join("games")
 }
 
 fn home() -> Option<PathBuf> {

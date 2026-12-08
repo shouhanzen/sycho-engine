@@ -178,10 +178,11 @@ pub fn discover(path: &Path) -> io::Result<Vec<Project>> {
         .into_iter()
         .filter(|package| !has_package || package.manifest_path == manifest)
     {
-        if !package
-            .dependencies
-            .iter()
-            .any(|dependency| dependency.name == "engine")
+        if package.name == env!("CARGO_PKG_NAME")
+            || !package
+                .dependencies
+                .iter()
+                .any(|dependency| dependency.name == "engine")
         {
             continue;
         }
@@ -284,7 +285,7 @@ mod tests {
 
     #[test]
     fn workspace_discovery_does_not_offer_the_editor_as_a_game() {
-        let projects = discover(&crate::engine_root().join("..")).unwrap();
+        let projects = discover(crate::workspace_root()).unwrap();
         assert!(
             projects
                 .iter()

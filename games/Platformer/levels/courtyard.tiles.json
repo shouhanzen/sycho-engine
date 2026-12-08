@@ -11,11 +11,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -25,11 +25,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -39,11 +39,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -53,11 +53,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -67,11 +67,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -123,11 +123,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -137,11 +137,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -151,11 +151,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -165,11 +165,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -193,11 +193,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -221,11 +221,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -263,11 +263,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -298,11 +298,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -312,11 +312,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -354,11 +354,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -368,11 +368,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -389,11 +389,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -403,11 +403,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -438,11 +438,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -452,11 +452,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -487,11 +487,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -501,11 +501,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -543,11 +543,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -571,11 +571,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -599,11 +599,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -613,11 +613,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -634,11 +634,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -648,11 +648,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -697,11 +697,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -711,11 +711,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -746,11 +746,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -760,11 +760,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -809,11 +809,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -823,11 +823,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -844,11 +844,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -858,11 +858,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -879,11 +879,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -893,11 +893,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -907,11 +907,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -928,11 +928,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -942,11 +942,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -956,11 +956,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -970,11 +970,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -984,11 +984,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -998,11 +998,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1019,11 +1019,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 2,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1033,11 +1033,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1047,11 +1047,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1068,11 +1068,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 2,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1082,11 +1082,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1096,11 +1096,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1117,11 +1117,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 2,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1131,11 +1131,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 0,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1145,11 +1145,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1166,11 +1166,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 2,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1180,11 +1180,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1201,11 +1201,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 2,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1215,11 +1215,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 2,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1229,11 +1229,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 2,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1243,11 +1243,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 2,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1257,11 +1257,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 2,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1271,11 +1271,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 2,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1285,11 +1285,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 2,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1299,11 +1299,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1313,11 +1313,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1327,11 +1327,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1341,11 +1341,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1355,11 +1355,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
@@ -1369,11 +1369,11 @@
       },
       "solid": true,
       "sprite": {
-        "atlas": "masonry",
         "tile": {
           "x": 1,
           "y": 0
-        }
+        },
+        "atlas_path": "../assets/tiles/masonry.atlas.json"
       }
     },
     {
