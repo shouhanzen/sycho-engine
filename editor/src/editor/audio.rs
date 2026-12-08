@@ -1,8 +1,9 @@
 mod ui;
 
 pub(super) use ui::{
-    AudioChrome, Clip2MidiView, MidiView, PIANO_VISIBLE_NOTES, RecorderView, SAMPLER_PAD_COUNT,
-    SamplerView, clip2midi_ui, ids, midi_pitch_at, midi_ui, pad_pitch, recorder_ui, sampler_ui,
+    AudioChrome, Clip2MidiView, MetronomeView, MidiView, PIANO_VISIBLE_NOTES, RecorderView,
+    SAMPLER_PAD_COUNT, SamplerView, TunerView, clip2midi_ui, ids, metronome_ui, midi_pitch_at,
+    midi_ui, pad_pitch, recorder_ui, sampler_ui, tuner_ui,
 };
 use ui::file_label;
 
@@ -10,18 +11,20 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use engine::audio::{
     ActivationHeatmap, AudioClip, AudioHost, BasicPitchActivations, Clip2MidiConfig,
-    ConversionMode, MidiClip, NoteEvent, SamplerInstrument, SamplerMode, SamplerPatch,
-    analyze_basic_pitch, convert_clip_to_midi, decode_basic_pitch, is_midi_clip, is_sampler_patch,
+    ConversionMode, MetronomeConfig, MidiClip, NoteEvent, SamplerInstrument, SamplerMode,
+    SamplerPatch, TempoMeta, TunerReading, TunerSmoother, TuningPreset, analyze_basic_pitch,
+    analyze_tuner_frame, convert_clip_to_midi, decode_basic_pitch, is_midi_clip, is_sampler_patch,
     is_wav,
 };
 use winit::event::MouseButton;
 
 use super::board::{
-    Board, Bounds, Content, GraphBus, Panel, Point, PortEndpoint, SignalPayload, WindowId,
+    Board, Bounds, ClockSignal, Content, GraphBus, Panel, Point, PortEndpoint, SignalPayload,
+    WindowId,
 };
 use super::explorer::Mode as ExplorerMode;
 use super::panel::{EditorPanel, PanelActionCtx, PanelResponse, PortDirection};
@@ -49,6 +52,8 @@ struct RecorderState {
     trim_start: f32,
     trim_end: f32,
     path: Option<PathBuf>,
+    active_tempo: Option<TempoMeta>,
+    auto_stop_metro: Option<WindowId>,
     revision: u64,
     status: Option<String>,
 }
@@ -61,10 +66,90 @@ impl Default for RecorderState {
             trim_start: 0.0,
             trim_end: 1.0,
             path: None,
+            active_tempo: None,
+            auto_stop_metro: None,
             revision: 0,
             status: None,
         }
     }
+}
+
+struct MetronomeState {
+    bpm: f32,
+    beats_per_bar: u8,
+    count_in_bars: u8,
+    audible: bool,
+    running: bool,
+    taps: Vec<Instant>,
+    revision: u64,
+    status: Option<String>,
+}
+
+impl Default for MetronomeState {
+    fn default() -> Self {
+        Self {
+            bpm: 100.0,
+            beats_per_bar: 4,
+            count_in_bars: 1,
+            audible: true,
+            running: false,
+            taps: Vec::new(),
+            revision: 1,
+            status: None,
+        }
+    }
+}
+
+impl MetronomeState {
+    fn host_config(&self) -> MetronomeConfig {
+        MetronomeConfig {
+            bpm: self.bpm,
+            beats_per_bar: self.beats_per_bar,
+            audible: self.audible,
+            running: self.running,
+            volume: 0.55,
+        }
+    }
+
+    fn signal(&self) -> ClockSignal {
+        ClockSignal {
+            bpm: self.bpm,
+            beats_per_bar: self.beats_per_bar,
+            count_in_bars: self.count_in_bars,
+            running: self.running,
+            audible: self.audible,
+        }
+    }
+}
+
+struct TunerState {
+    listening: bool,
+    preset: TuningPreset,
+    smoother: TunerSmoother,
+    reading: Option<TunerReading>,
+    linked_source: Option<(WindowId, u64)>,
+    status: Option<String>,
+}
+
+impl Default for TunerState {
+    fn default() -> Self {
+        Self {
+            listening: false,
+            preset: TuningPreset::UkuleleGcea,
+            smoother: TunerSmoother::default(),
+            reading: None,
+            linked_source: None,
+            status: None,
+        }
+    }
+}
+
+struct PendingCountIn {
+    recorder_id: WindowId,
+    metro_id: WindowId,
+    target_beat_index: u32,
+    tempo: TempoMeta,
+    auto_started_metro: bool,
 }
 
 struct Clip2MidiState {
@@ -166,7 +251,11 @@ pub(super) struct AudioStudio {
     converters: BTreeMap<WindowId, Clip2MidiState>,
     midis: BTreeMap<WindowId, MidiState>,
     samplers: BTreeMap<WindowId, SamplerState>,
+    metronomes: BTreeMap<WindowId, MetronomeState>,
+    tuners: BTreeMap<WindowId, TunerState>,
     active_recorder: Option<WindowId>,
+    active_metronome: Option<WindowId>,
+    pending_count_in: Option<PendingCountIn>,
     active_clip_panel: Option<WindowId>,
     active_drag: Option<(WindowId, AudioDrag)>,
     live_peaks: Arc<[(f32, f32)]>,
@@ -184,7 +273,11 @@ impl Default for AudioStudio {
             converters: BTreeMap::new(),
             midis: BTreeMap::new(),
             samplers: BTreeMap::new(),
+            metronomes: BTreeMap::new(),
+            tuners: BTreeMap::new(),
             active_recorder: None,
+            active_metronome: None,
+            pending_count_in: None,
             active_clip_panel: None,
             active_drag: None,
             live_peaks: Arc::from([]),
@@ -292,15 +385,79 @@ impl AudioStudio {
         }
     }
 
+    fn push_metronome_to_host(&mut self, id: WindowId) {
+        if let Some(metro) = self.metronomes.get(&id) {
+            let cfg = metro.host_config();
+            if cfg.running {
+                if let Some(prev) = self.active_metronome
+                    && prev != id
+                    && let Some(other) = self.metronomes.get_mut(&prev)
+                {
+                    other.running = false;
+                    other.revision += 1;
+                }
+                self.active_metronome = Some(id);
+            } else if self.active_metronome == Some(id) {
+                self.active_metronome = None;
+            }
+            self.host().set_metronome(cfg);
+        }
+    }
+
     pub fn poll(&mut self) -> bool {
         let mut changed = self.drain_ml_results();
         if let Some(host) = &mut self.host {
-            if host.poll_recording() {
-                self.live_peaks = Arc::from(host.recording_peaks(PEAK_BUCKETS));
+            if host.poll_mic() {
+                if self.active_recorder.is_some() {
+                    self.live_peaks = Arc::from(host.recording_peaks(PEAK_BUCKETS));
+                }
+                if let Some((window, sr)) = host.latest_mic_window() {
+                    let raw = analyze_tuner_frame(window, sr);
+                    for tuner in self.tuners.values_mut() {
+                        if tuner.listening {
+                            tuner.reading = tuner.smoother.update(raw);
+                        }
+                    }
+                }
                 changed = true;
+            } else if self.tuners.values().any(|t| t.listening) {
+                for tuner in self.tuners.values_mut() {
+                    if tuner.listening {
+                        tuner.reading = tuner.smoother.update(None);
+                    }
+                }
             }
             if self.active_clip_panel.is_some() && host.clip_playhead().is_none() {
                 self.active_clip_panel = None;
+                changed = true;
+            }
+        }
+        // Transition count-in into live recording cleanly on the target downbeat.
+        if let Some(pending) = &self.pending_count_in
+            && let Some(host) = &self.host
+        {
+            let snap = host.metronome_snapshot();
+            if !snap.running {
+                let cancelled = self.pending_count_in.take().unwrap();
+                if let Some(rec) = self.recorders.get_mut(&cancelled.recorder_id) {
+                    rec.status = Some("Count-in cancelled".into());
+                }
+                changed = true;
+            } else if snap.beat_index >= pending.target_beat_index {
+                let ready = self.pending_count_in.take().unwrap();
+                match self.host().start_recording() {
+                    Ok(()) => {
+                        self.active_recorder = Some(ready.recorder_id);
+                        self.live_peaks = Arc::from([]);
+                        let rec = self.recorders.entry(ready.recorder_id).or_default();
+                        rec.active_tempo = Some(ready.tempo);
+                        rec.auto_stop_metro = ready.auto_started_metro.then_some(ready.metro_id);
+                        rec.status = Some("Recording...".into());
+                    }
+                    Err(err) => {
+                        self.recorders.entry(ready.recorder_id).or_default().status = Some(err);
+                    }
+                }
                 changed = true;
             }
         }
@@ -355,18 +512,36 @@ impl AudioStudio {
             .host
             .as_ref()
             .map_or(0.0, AudioHost::recording_duration_secs);
+        let metro_snap = self
+            .host
+            .as_ref()
+            .map_or_else(Default::default, AudioHost::metronome_snapshot);
 
         for window in board.windows() {
             match &window.content {
                 Content::AudioRecorder { .. } => {
                     if let Some(rec) = self.recorders.get(&window.id) {
                         let recording = self.active_recorder == Some(window.id);
+                        let count_in_remaining = self
+                            .pending_count_in
+                            .as_ref()
+                            .filter(|p| p.recorder_id == window.id)
+                            .map(|p| {
+                                p.target_beat_index
+                                    .saturating_sub(metro_snap.beat_index)
+                                    .max(1) as u8
+                            });
                         let playing = self.active_clip_panel == Some(window.id)
                             && clip_playhead.is_some();
+                        let clock_label = self
+                            .bus
+                            .clock_input(board, window.id, "clock")
+                            .map(|(_, _, c)| format!("Clock {:.0} BPM {}/4", c.bpm, c.beats_per_bar));
                         out.recorders.insert(
                             window.id,
                             RecorderView {
                                 recording,
+                                count_in_remaining,
                                 playing,
                                 input_level: if recording { input_level } else { 0.0 },
                                 duration_secs: if recording {
@@ -382,6 +557,10 @@ impl AudioStudio {
                                 } else {
                                     Arc::clone(&rec.peaks)
                                 },
+                                tempo: rec
+                                    .active_tempo
+                                    .or_else(|| rec.clip.as_ref().and_then(|c| c.tempo)),
+                                clock_label,
                                 path: rec.path.clone(),
                                 status: rec.status.clone(),
                             },
@@ -477,6 +656,40 @@ impl AudioStudio {
                         );
                     }
                 }
+                Content::Metronome { .. } => {
+                    if let Some(metro) = self.metronomes.get(&window.id) {
+                        let is_active = self.active_metronome == Some(window.id) && metro_snap.running;
+                        out.metronomes.insert(
+                            window.id,
+                            MetronomeView {
+                                bpm: metro.bpm,
+                                beats_per_bar: metro.beats_per_bar,
+                                count_in_bars: metro.count_in_bars,
+                                audible: metro.audible,
+                                running: is_active,
+                                beat_in_bar: if is_active { metro_snap.beat_in_bar } else { 0 },
+                                beat_phase: if is_active { metro_snap.beat_phase } else { 0.0 },
+                                status: metro.status.clone(),
+                            },
+                        );
+                    }
+                }
+                Content::Tuner => {
+                    if let Some(tuner) = self.tuners.get(&window.id) {
+                        let from_wire = !board.connected_sources(window.id, "in").is_empty();
+                        out.tuners.insert(
+                            window.id,
+                            TunerView {
+                                listening: tuner.listening,
+                                preset: tuner.preset,
+                                reading: tuner.reading,
+                                input_level: if tuner.listening { input_level } else { 0.0 },
+                                from_wire,
+                                status: tuner.status.clone(),
+                            },
+                        );
+                    }
+                }
                 _ => {}
             }
         }
@@ -547,13 +760,18 @@ impl AudioStudio {
 
 impl EditorPanel for AudioStudio {
     fn is_animating(&self) -> bool {
-        if self.converters.values().any(|c| c.ml_busy) {
+        if self.converters.values().any(|c| c.ml_busy)
+            || self.pending_count_in.is_some()
+            || self.tuners.values().any(|t| t.listening)
+        {
             return true;
         }
         let Some(host) = &self.host else {
             return false;
         };
         host.is_recording()
+            || host.is_monitoring()
+            || host.metronome_snapshot().running
             || host.clip_playhead().is_some()
             || self
                 .midis
@@ -567,6 +785,32 @@ impl EditorPanel for AudioStudio {
         self.recorders.retain(|&id, _| board.window(id).is_some());
         self.converters.retain(|&id, _| board.window(id).is_some());
         self.midis.retain(|&id, _| board.window(id).is_some());
+        self.metronomes.retain(|&id, _| board.window(id).is_some());
+        let removed_tuners = self.tuners.len();
+        self.tuners.retain(|&id, _| board.window(id).is_some());
+        if self.tuners.len() != removed_tuners
+            && !self.tuners.values().any(|t| t.listening)
+            && let Some(host) = &mut self.host
+        {
+            host.stop_monitoring();
+        }
+        if let Some(active) = self.active_metronome
+            && board.window(active).is_none()
+        {
+            self.active_metronome = None;
+            if let Some(host) = &self.host {
+                host.set_metronome(MetronomeConfig {
+                    running: false,
+                    ..MetronomeConfig::default()
+                });
+            }
+        }
+        if let Some(pending) = &self.pending_count_in
+            && (board.window(pending.recorder_id).is_none()
+                || board.window(pending.metro_id).is_none())
+        {
+            self.pending_count_in = None;
+        }
         let removed_samplers: Vec<_> = self
             .samplers
             .keys()
@@ -597,6 +841,40 @@ impl EditorPanel for AudioStudio {
                 continue;
             };
             match &window.content {
+                Content::Metronome { bpm, beats_per_bar } => {
+                    let metro = self.metronomes.entry(id).or_insert_with(|| MetronomeState {
+                        bpm: *bpm,
+                        beats_per_bar: *beats_per_bar,
+                        ..MetronomeState::default()
+                    });
+                    self.bus.publish(
+                        PortEndpoint::new(id, "clock"),
+                        metro.revision,
+                        SignalPayload::Clock(metro.signal()),
+                    );
+                }
+                Content::Tuner => {
+                    let incoming = self.bus.audio_input(board, id, "in");
+                    let tuner = self.tuners.entry(id).or_default();
+                    if !tuner.listening {
+                        if let Some((src_id, rev, audio)) = incoming {
+                            if tuner.linked_source != Some((src_id, rev)) {
+                                tuner.linked_source = Some((src_id, rev));
+                                let mono = audio.mono_samples();
+                                let win = mono.len().min(3072);
+                                let start = mono.len().saturating_sub(win) / 2;
+                                tuner.reading = if win >= 512 {
+                                    analyze_tuner_frame(&mono[start..start + win], audio.sample_rate)
+                                } else {
+                                    None
+                                };
+                            }
+                        } else if tuner.linked_source.is_some() {
+                            tuner.linked_source = None;
+                            tuner.reading = None;
+                        }
+                    }
+                }
                 Content::AudioRecorder { clip } => {
                     let rec = self.recorders.entry(id).or_default();
                     if clip.is_some() && rec.path != *clip {
@@ -640,6 +918,9 @@ impl EditorPanel for AudioStudio {
                                     conv.linked_source = Some((src_id, rev));
                                     conv.ml_cache = None;
                                     conv.heatmap = None;
+                                    if let Some(meta) = audio.tempo {
+                                        conv.config.bpm = meta.bpm;
+                                    }
                                     conv.peaks = Arc::from(audio.peaks(PEAK_BUCKETS));
                                     conv.duration_secs = audio.duration_secs();
                                     conv.file_clip = Some(audio);
@@ -664,6 +945,9 @@ impl EditorPanel for AudioStudio {
                                 conv.heatmap = None;
                                 match AudioClip::read_wav(&path) {
                                     Ok(loaded) => {
+                                        if let Some(meta) = loaded.tempo {
+                                            conv.config.bpm = meta.bpm;
+                                        }
                                         let arc = Arc::new(loaded);
                                         conv.peaks = Arc::from(arc.peaks(PEAK_BUCKETS));
                                         conv.duration_secs = arc.duration_secs();
@@ -689,6 +973,7 @@ impl EditorPanel for AudioStudio {
                 }
                 Content::Midi { clip } => {
                     let incoming = self.bus.midi_input(board, id, "in");
+                    let incoming_clock = self.bus.clock_input(board, id, "clock");
                     let state = self.midis.entry(id).or_default();
                     if let Some((src_id, rev, incoming_clip)) = incoming {
                         if state.linked_source != Some((src_id, rev)) {
@@ -710,6 +995,12 @@ impl EditorPanel for AudioStudio {
                                 Err(err) => state.status = Some(format!("Load failed: {err}")),
                             }
                         }
+                    }
+                    if let Some((_, _, clock)) = incoming_clock
+                        && (state.clip.bpm - clock.bpm).abs() > 0.01
+                    {
+                        state.clip.bpm = clock.bpm;
+                        state.revision += 1;
                     }
                     self.bus.publish(
                         PortEndpoint::new(id, "out"),
@@ -839,12 +1130,39 @@ impl EditorPanel for AudioStudio {
                         );
                     }
                     ids::REC_RECORD => {
-                        if self.active_recorder == Some(id) {
+                        if self
+                            .pending_count_in
+                            .as_ref()
+                            .is_some_and(|p| p.recorder_id == id)
+                        {
+                            let cancelled = self.pending_count_in.take().unwrap();
+                            if cancelled.auto_started_metro
+                                && let Some(metro) = self.metronomes.get_mut(&cancelled.metro_id)
+                            {
+                                metro.running = false;
+                                metro.revision += 1;
+                                self.push_metronome_to_host(cancelled.metro_id);
+                            }
+                            self.recorders.entry(id).or_default().status =
+                                Some("Count-in cancelled".into());
+                        } else if self.active_recorder == Some(id) {
                             let clip = self.host().stop_recording();
                             self.active_recorder = None;
                             self.live_peaks = Arc::from([]);
-                            if let Some(clip) = clip {
+                            let auto_stop = self
+                                .recorders
+                                .get_mut(&id)
+                                .and_then(|r| r.auto_stop_metro.take());
+                            if let Some(metro_id) = auto_stop
+                                && let Some(metro) = self.metronomes.get_mut(&metro_id)
+                            {
+                                metro.running = false;
+                                metro.revision += 1;
+                                self.push_metronome_to_host(metro_id);
+                            }
+                            if let Some(mut clip) = clip {
                                 let rec = self.recorders.entry(id).or_default();
+                                clip.tempo = rec.active_tempo.take();
                                 let arc = Arc::new(clip);
                                 rec.peaks = Arc::from(arc.peaks(PEAK_BUCKETS));
                                 rec.clip = Some(arc);
@@ -858,15 +1176,59 @@ impl EditorPanel for AudioStudio {
                                 let _ = self.host().stop_recording();
                                 self.active_recorder = None;
                             }
-                            match self.host().start_recording() {
-                                Ok(()) => {
-                                    self.active_recorder = Some(id);
-                                    self.live_peaks = Arc::from([]);
-                                    self.recorders.entry(id).or_default().status =
-                                        Some("Recording...".into());
+                            self.pending_count_in = None;
+                            let wired_clock = self.bus.clock_input(ctx.board, id, "clock");
+                            if let Some((metro_id, _, clock)) = wired_clock {
+                                let tempo = TempoMeta::new(clock.bpm, clock.beats_per_bar);
+                                let auto_started = !clock.running;
+                                if let Some(metro) = self.metronomes.get_mut(&metro_id) {
+                                    metro.running = true;
+                                    metro.revision += 1;
                                 }
-                                Err(err) => {
-                                    self.recorders.entry(id).or_default().status = Some(err);
+                                self.push_metronome_to_host(metro_id);
+                                self.host().reset_metronome();
+                                if clock.count_in_bars > 0 {
+                                    let target_beats = u32::from(clock.beats_per_bar)
+                                        * u32::from(clock.count_in_bars);
+                                    self.pending_count_in = Some(PendingCountIn {
+                                        recorder_id: id,
+                                        metro_id,
+                                        target_beat_index: target_beats,
+                                        tempo,
+                                        auto_started_metro: auto_started,
+                                    });
+                                    self.recorders.entry(id).or_default().status =
+                                        Some(format!("Count-in ({target_beats} beats)..."));
+                                } else {
+                                    match self.host().start_recording() {
+                                        Ok(()) => {
+                                            self.active_recorder = Some(id);
+                                            self.live_peaks = Arc::from([]);
+                                            let rec = self.recorders.entry(id).or_default();
+                                            rec.active_tempo = Some(tempo);
+                                            rec.auto_stop_metro =
+                                                auto_started.then_some(metro_id);
+                                            rec.status = Some("Recording...".into());
+                                        }
+                                        Err(err) => {
+                                            self.recorders.entry(id).or_default().status =
+                                                Some(err);
+                                        }
+                                    }
+                                }
+                            } else {
+                                match self.host().start_recording() {
+                                    Ok(()) => {
+                                        self.active_recorder = Some(id);
+                                        self.live_peaks = Arc::from([]);
+                                        let rec = self.recorders.entry(id).or_default();
+                                        rec.active_tempo = None;
+                                        rec.auto_stop_metro = None;
+                                        rec.status = Some("Recording...".into());
+                                    }
+                                    Err(err) => {
+                                        self.recorders.entry(id).or_default().status = Some(err);
+                                    }
                                 }
                             }
                         }
@@ -1260,6 +1622,169 @@ impl EditorPanel for AudioStudio {
                     _ => {}
                 }
             }
+            Panel::Metronome => {
+                let tree = metronome_ui(bounds, None);
+                let Some(hit) = tree.hit(world) else {
+                    return PanelResponse::default();
+                };
+                match hit.id {
+                    ids::METRO_PLAY => {
+                        let metro = self.metronomes.entry(id).or_default();
+                        metro.running = !metro.running;
+                        metro.revision += 1;
+                        self.push_metronome_to_host(id);
+                    }
+                    ids::METRO_BPM_DOWN => {
+                        let (bpm, bar, running) = {
+                            let metro = self.metronomes.entry(id).or_default();
+                            metro.bpm = (metro.bpm - 2.0).clamp(40.0, 240.0);
+                            metro.revision += 1;
+                            (metro.bpm, metro.beats_per_bar, metro.running)
+                        };
+                        ctx.board.set_metronome_meta(id, bpm, bar);
+                        if running {
+                            self.push_metronome_to_host(id);
+                        }
+                    }
+                    ids::METRO_BPM_UP => {
+                        let (bpm, bar, running) = {
+                            let metro = self.metronomes.entry(id).or_default();
+                            metro.bpm = (metro.bpm + 2.0).clamp(40.0, 240.0);
+                            metro.revision += 1;
+                            (metro.bpm, metro.beats_per_bar, metro.running)
+                        };
+                        ctx.board.set_metronome_meta(id, bpm, bar);
+                        if running {
+                            self.push_metronome_to_host(id);
+                        }
+                    }
+                    ids::METRO_TAP => {
+                        let now = Instant::now();
+                        let updated = {
+                            let metro = self.metronomes.entry(id).or_default();
+                            if metro
+                                .taps
+                                .last()
+                                .is_some_and(|last| now.duration_since(*last).as_secs_f32() > 2.5)
+                            {
+                                metro.taps.clear();
+                            }
+                            metro.taps.push(now);
+                            if metro.taps.len() > 5 {
+                                metro.taps.remove(0);
+                            }
+                            if metro.taps.len() >= 2 {
+                                let intervals: f32 = metro
+                                    .taps
+                                    .windows(2)
+                                    .map(|pair| pair[1].duration_since(pair[0]).as_secs_f32())
+                                    .sum();
+                                let avg = intervals / (metro.taps.len() - 1) as f32;
+                                if avg > 0.15 {
+                                    metro.bpm = (60.0 / avg).round().clamp(40.0, 240.0);
+                                    metro.revision += 1;
+                                    Some((metro.bpm, metro.beats_per_bar, metro.running))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((bpm, bar, running)) = updated {
+                            ctx.board.set_metronome_meta(id, bpm, bar);
+                            if running {
+                                self.push_metronome_to_host(id);
+                            }
+                        }
+                    }
+                    ids::METRO_SIG => {
+                        let (bpm, bar, running) = {
+                            let metro = self.metronomes.entry(id).or_default();
+                            metro.beats_per_bar = match metro.beats_per_bar {
+                                4 => 3,
+                                3 => 6,
+                                6 => 2,
+                                _ => 4,
+                            };
+                            metro.revision += 1;
+                            (metro.bpm, metro.beats_per_bar, metro.running)
+                        };
+                        ctx.board.set_metronome_meta(id, bpm, bar);
+                        if running {
+                            self.push_metronome_to_host(id);
+                        }
+                    }
+                    ids::METRO_COUNTIN => {
+                        let metro = self.metronomes.entry(id).or_default();
+                        metro.count_in_bars = if metro.count_in_bars == 0 { 1 } else { 0 };
+                        metro.revision += 1;
+                    }
+                    ids::METRO_SOUND => {
+                        let running = {
+                            let metro = self.metronomes.entry(id).or_default();
+                            metro.audible = !metro.audible;
+                            metro.revision += 1;
+                            metro.running
+                        };
+                        if running {
+                            self.push_metronome_to_host(id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Panel::Tuner => {
+                let preset = self
+                    .tuners
+                    .get(&id)
+                    .map_or(TuningPreset::UkuleleGcea, |t| t.preset);
+                let view = TunerView {
+                    listening: self.tuners.get(&id).is_some_and(|t| t.listening),
+                    preset,
+                    reading: None,
+                    input_level: 0.0,
+                    from_wire: false,
+                    status: None,
+                };
+                let tree = tuner_ui(bounds, Some(&view));
+                let Some(hit) = tree.hit(world) else {
+                    return PanelResponse::default();
+                };
+                match hit.id {
+                    ids::TUNER_LISTEN => {
+                        let currently = self.tuners.get(&id).is_some_and(|t| t.listening);
+                        if currently {
+                            if let Some(tuner) = self.tuners.get_mut(&id) {
+                                tuner.listening = false;
+                                tuner.smoother.reset();
+                                tuner.reading = None;
+                                tuner.status = None;
+                            }
+                            if !self.tuners.values().any(|t| t.listening) {
+                                self.host().stop_monitoring();
+                            }
+                        } else {
+                            match self.host().start_monitoring() {
+                                Ok(()) => {
+                                    let tuner = self.tuners.entry(id).or_default();
+                                    tuner.listening = true;
+                                    tuner.smoother.reset();
+                                    tuner.status = None;
+                                }
+                                Err(err) => {
+                                    self.tuners.entry(id).or_default().status = Some(err);
+                                }
+                            }
+                        }
+                    }
+                    ids::TUNER_PRESET => {
+                        let tuner = self.tuners.entry(id).or_default();
+                        tuner.preset = tuner.preset.next();
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         }
         PanelResponse::default()
@@ -1442,5 +1967,70 @@ mod tests {
             "MIDI panel should auto-sync notes from wired Clip2Midi"
         );
         assert_eq!(chrome.midis[&midi].out_label, "2 Samplers");
+    }
+
+    #[test]
+    fn clock_cable_syncs_midi_bpm_and_clip_tempo_meta_flows_into_clip2midi_and_tuner() {
+        let mut board = Board::default();
+        let view = viewport(SurfaceSize::new(1400, 900));
+        let metro = board.add(Panel::Metronome, view);
+        let recorder = board.add(Panel::AudioRecorder, view);
+        let converter = board.add(Panel::Clip2Midi, view);
+        let midi = board.add(Panel::Midi, view);
+        let tuner = board.add(Panel::Tuner, view);
+
+        assert!(board.connect_cable(
+            PortEndpoint::new(metro, "clock"),
+            PortDirection::Output,
+            PortEndpoint::new(recorder, "clock"),
+            PortDirection::Input,
+        ));
+        assert!(board.connect_cable(
+            PortEndpoint::new(metro, "clock"),
+            PortDirection::Output,
+            PortEndpoint::new(midi, "clock"),
+            PortDirection::Input,
+        ));
+        assert!(board.connect_cable(
+            PortEndpoint::new(recorder, "out"),
+            PortDirection::Output,
+            PortEndpoint::new(converter, "in"),
+            PortDirection::Input,
+        ));
+        assert!(board.connect_cable(
+            PortEndpoint::new(recorder, "out"),
+            PortDirection::Output,
+            PortEndpoint::new(tuner, "in"),
+            PortDirection::Input,
+        ));
+        // Signal mismatch (Clock -> Audio) must be rejected.
+        assert!(!board.connect_cable(
+            PortEndpoint::new(metro, "clock"),
+            PortDirection::Output,
+            PortEndpoint::new(converter, "in"),
+            PortDirection::Input,
+        ));
+
+        board.set_metronome_meta(metro, 96.0, 3);
+        let mut studio = AudioStudio::default();
+        studio.sync(&board);
+
+        // MIDI panel wired to Metronome Clock inherits 96 BPM automatically.
+        assert_eq!(studio.chrome(&board).midis[&midi].clip.bpm, 96.0);
+
+        // Tempo-stamped clip from Recorder propagates its BPM to Clip2MIDI and pitch to Tuner.
+        let sr = 44_100;
+        let samples: Vec<f32> = (0..(sr / 2))
+            .map(|i| (i as f32 / sr as f32 * 440.0 * std::f32::consts::TAU).sin() * 0.6)
+            .collect();
+        let clip = AudioClip::from_mono(sr, samples).with_tempo(Some(TempoMeta::new(96.0, 3)));
+        let rec = studio.recorders.get_mut(&recorder).unwrap();
+        rec.clip = Some(Arc::new(clip));
+        rec.revision += 1;
+
+        studio.sync(&board);
+        let chrome = studio.chrome(&board);
+        assert_eq!(chrome.converters[&converter].config.bpm, 96.0);
+        assert_eq!(chrome.tuners[&tuner].reading.unwrap().midi_note, 69);
     }
 }

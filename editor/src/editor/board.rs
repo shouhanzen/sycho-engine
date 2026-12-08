@@ -2,7 +2,7 @@ mod graph;
 mod layout;
 
 pub use graph::{Cable, PortEndpoint};
-pub(super) use graph::{GraphBus, SignalPayload};
+pub(super) use graph::{ClockSignal, GraphBus, SignalPayload};
 pub use layout::{
     Edges, GameHeader, PanelMenu, TRANSPORT_CONTROLS, TimelineLayout, Transport,
 };
@@ -24,6 +24,12 @@ pub const TITLE_HEIGHT: f64 = 30.0;
 pub const PORT_NUB_RADIUS: f64 = 5.5;
 const PORT_FIRST_OFFSET_Y: f64 = TITLE_HEIGHT + 54.0;
 const PORT_SPACING_Y: f64 = 36.0;
+const RECORDER_INPUTS: &[PortDef] = &[PortDef {
+    id: "clock",
+    label: "Clock",
+    signal: SignalKind::Clock,
+    multi: false,
+}];
 const RECORDER_OUTPUTS: &[PortDef] = &[PortDef {
     id: "out",
     label: "Audio",
@@ -42,12 +48,20 @@ const CLIP2MIDI_OUTPUTS: &[PortDef] = &[PortDef {
     signal: SignalKind::Midi,
     multi: true,
 }];
-const MIDI_INPUTS: &[PortDef] = &[PortDef {
-    id: "in",
-    label: "MIDI",
-    signal: SignalKind::Midi,
-    multi: false,
-}];
+const MIDI_INPUTS: &[PortDef] = &[
+    PortDef {
+        id: "in",
+        label: "MIDI",
+        signal: SignalKind::Midi,
+        multi: false,
+    },
+    PortDef {
+        id: "clock",
+        label: "Clock",
+        signal: SignalKind::Clock,
+        multi: false,
+    },
+];
 const MIDI_OUTPUTS: &[PortDef] = &[PortDef {
     id: "out",
     label: "MIDI",
@@ -73,6 +87,18 @@ const SAMPLER_OUTPUTS: &[PortDef] = &[PortDef {
     label: "Audio",
     signal: SignalKind::Audio,
     multi: true,
+}];
+const METRONOME_OUTPUTS: &[PortDef] = &[PortDef {
+    id: "clock",
+    label: "Clock",
+    signal: SignalKind::Clock,
+    multi: true,
+}];
+const TUNER_INPUTS: &[PortDef] = &[PortDef {
+    id: "in",
+    label: "Audio",
+    signal: SignalKind::Audio,
+    multi: false,
 }];
 const LEVEL_TOOLBAR_WIDTH: f64 = 470.0;
 const MIN_ZOOM: f64 = 0.03;
@@ -185,10 +211,12 @@ pub enum Panel {
     Clip2Midi,
     Midi,
     Sampler,
+    Metronome,
+    Tuner,
 }
 
 impl Panel {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Game,
         Self::Timeline,
         Self::Profiler,
@@ -200,6 +228,8 @@ impl Panel {
         Self::Clip2Midi,
         Self::Midi,
         Self::Sampler,
+        Self::Metronome,
+        Self::Tuner,
     ];
 
     pub fn spec(self) -> PanelSpec {
@@ -297,7 +327,7 @@ impl Panel {
                 ref_target: None,
                 ref_provider: None,
                 ref_button_offset: None,
-                inputs: &[],
+                inputs: RECORDER_INPUTS,
                 outputs: RECORDER_OUTPUTS,
             },
             Self::Clip2Midi => PanelSpec {
@@ -335,6 +365,30 @@ impl Panel {
                 ref_button_offset: None,
                 inputs: SAMPLER_INPUTS,
                 outputs: SAMPLER_OUTPUTS,
+            },
+            Self::Metronome => PanelSpec {
+                title: "Metronome",
+                min_size: Point::new(340.0, 170.0),
+                default_size: (380.0, 186.0),
+                singleton: false,
+                supports_picker: false,
+                ref_target: None,
+                ref_provider: None,
+                ref_button_offset: None,
+                inputs: &[],
+                outputs: METRONOME_OUTPUTS,
+            },
+            Self::Tuner => PanelSpec {
+                title: "Tuner",
+                min_size: Point::new(320.0, 220.0),
+                default_size: (360.0, 240.0),
+                singleton: false,
+                supports_picker: false,
+                ref_target: None,
+                ref_provider: None,
+                ref_button_offset: None,
+                inputs: TUNER_INPUTS,
+                outputs: &[],
             },
         }
     }
@@ -434,6 +488,21 @@ pub enum Content {
         #[serde(default)]
         clip: Option<PathBuf>,
     },
+    Metronome {
+        #[serde(default = "default_metronome_bpm")]
+        bpm: f32,
+        #[serde(default = "default_beats_per_bar")]
+        beats_per_bar: u8,
+    },
+    Tuner,
+}
+
+fn default_metronome_bpm() -> f32 {
+    100.0
+}
+
+fn default_beats_per_bar() -> u8 {
+    4
 }
 
 impl PanelWindow {
@@ -450,6 +519,8 @@ impl PanelWindow {
             Content::Clip2Midi { .. } => Panel::Clip2Midi,
             Content::Midi { .. } => Panel::Midi,
             Content::Sampler { .. } => Panel::Sampler,
+            Content::Metronome { .. } => Panel::Metronome,
+            Content::Tuner => Panel::Tuner,
         }
     }
 
@@ -667,6 +738,11 @@ impl Board {
             Panel::Clip2Midi => Content::Clip2Midi { clip: None },
             Panel::Midi => Content::Midi { clip: None },
             Panel::Sampler => Content::Sampler { clip: None },
+            Panel::Metronome => Content::Metronome {
+                bpm: default_metronome_bpm(),
+                beats_per_bar: default_beats_per_bar(),
+            },
+            Panel::Tuner => Content::Tuner,
         };
         self.windows.push(PanelWindow {
             id,
@@ -931,6 +1007,21 @@ impl Board {
         }
     }
 
+    pub fn set_metronome_meta(&mut self, id: WindowId, bpm: f32, beats_per_bar: u8) {
+        if let Some(PanelWindow {
+            content:
+                Content::Metronome {
+                    bpm: slot_bpm,
+                    beats_per_bar: slot_bar,
+                },
+            ..
+        }) = self.window_mut(id)
+        {
+            *slot_bpm = bpm.clamp(30.0, 300.0);
+            *slot_bar = beats_per_bar.clamp(1, 12);
+        }
+    }
+
     pub fn set_asset_source(&mut self, id: WindowId, path: PathBuf) {
         match self.window_mut(id).map(|window| &mut window.content) {
             Some(Content::TileAtlas { atlas }) => *atlas = Some(path),
@@ -1182,6 +1273,12 @@ impl Board {
                                 && (engine::audio::is_wav(path)
                                     || engine::audio::is_sampler_patch(path))
                         }),
+                        Content::Metronome { bpm, beats_per_bar } => {
+                            bpm.is_finite()
+                                && (30.0..=300.0).contains(bpm)
+                                && (1..=12).contains(beats_per_bar)
+                        }
+                        Content::Tuner => true,
                     }
             })
             && self.validate_cables();

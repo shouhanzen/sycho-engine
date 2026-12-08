@@ -25,6 +25,7 @@ impl RefKind {
 pub(super) enum SignalKind {
     Audio,
     Midi,
+    Clock,
 }
 
 /// Side of a panel where an I/O nub sits (left = input, right = output).

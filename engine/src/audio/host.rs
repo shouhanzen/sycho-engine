@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -9,6 +10,37 @@ use cpal::{SampleFormat, Stream, StreamConfig};
 use super::clip::AudioClip;
 use super::midi::MidiClip;
 use super::synth::{Instrument, PreviewSynth};
+
+const MIC_MONITOR_WINDOW: usize = 3072;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MetronomeConfig {
+    pub bpm: f32,
+    pub beats_per_bar: u8,
+    pub audible: bool,
+    pub running: bool,
+    pub volume: f32,
+}
+
+impl Default for MetronomeConfig {
+    fn default() -> Self {
+        Self {
+            bpm: 100.0,
+            beats_per_bar: 4,
+            audible: true,
+            running: false,
+            volume: 0.55,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MetronomeSnapshot {
+    pub running: bool,
+    pub beat_index: u32,
+    pub beat_in_bar: u8,
+    pub beat_phase: f32,
+}
 
 /// Lock-free single-producer single-consumer f32 ring buffer (zero `unsafe`).
 pub(crate) struct SampleRingBuffer {
@@ -89,6 +121,8 @@ enum EngineCommand {
         looping: bool,
     },
     StopMidi,
+    SetMetronome(MetronomeConfig),
+    ResetMetronome,
 }
 
 struct ClipPlayback {
@@ -106,6 +140,24 @@ struct MidiPlayback {
     active_notes: Vec<(u8, f64)>, // (pitch, end_beat)
 }
 
+struct MetronomeShared {
+    running: AtomicBool,
+    beat_index: AtomicU32,
+    beat_in_bar: AtomicU32,
+    phase_bits: AtomicU32,
+}
+
+impl Default for MetronomeShared {
+    fn default() -> Self {
+        Self {
+            running: AtomicBool::new(false),
+            beat_index: AtomicU32::new(0),
+            beat_in_bar: AtomicU32::new(0),
+            phase_bits: AtomicU32::new(0.0_f32.to_bits()),
+        }
+    }
+}
+
 struct AudioEngineState {
     sample_rate: u32,
     commands: Receiver<EngineCommand>,
@@ -113,6 +165,13 @@ struct AudioEngineState {
     instruments: BTreeMap<u64, Box<dyn Instrument>>,
     clip_playback: Option<ClipPlayback>,
     midi_playback: Option<MidiPlayback>,
+    metro: MetronomeConfig,
+    metro_samples_in_beat: f64,
+    metro_beat_index: u32,
+    click_env: f32,
+    click_phase: f32,
+    click_freq: f32,
+    metro_shared: Arc<MetronomeShared>,
     clip_playhead_bits: Arc<AtomicU32>,
     midi_panel_id: Arc<AtomicU64>,
     midi_playhead_bits: Arc<AtomicU32>,
@@ -182,8 +241,46 @@ impl AudioEngineState {
                     });
                 }
                 EngineCommand::StopMidi => self.stop_midi(),
+                EngineCommand::SetMetronome(next) => {
+                    let was_running = self.metro.running;
+                    self.metro = MetronomeConfig {
+                        bpm: next.bpm.clamp(30.0, 300.0),
+                        beats_per_bar: next.beats_per_bar.clamp(1, 12),
+                        audible: next.audible,
+                        running: next.running,
+                        volume: next.volume.clamp(0.0, 1.0),
+                    };
+                    self.metro_shared
+                        .running
+                        .store(self.metro.running, Ordering::Relaxed);
+                    if self.metro.running && !was_running {
+                        self.reset_metronome_phase();
+                    }
+                }
+                EngineCommand::ResetMetronome => {
+                    self.reset_metronome_phase();
+                }
             }
         }
+    }
+
+    fn reset_metronome_phase(&mut self) {
+        self.metro_samples_in_beat = 0.0;
+        self.metro_beat_index = 0;
+        self.metro_shared.beat_index.store(0, Ordering::Relaxed);
+        self.metro_shared.beat_in_bar.store(0, Ordering::Relaxed);
+        self.metro_shared
+            .phase_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
+        if self.metro.running && self.metro.audible {
+            self.trigger_click(true);
+        }
+    }
+
+    fn trigger_click(&mut self, accent: bool) {
+        self.click_env = if accent { 1.0 } else { 0.72 };
+        self.click_phase = 0.0;
+        self.click_freq = if accent { 1420.0 } else { 960.0 };
     }
 
     fn trigger_note(&mut self, targets: &[u64], pitch: u8, velocity: f32) {
@@ -283,6 +380,59 @@ impl AudioEngineState {
             }
         }
 
+        // 2.5. Sample-accurate metronome clock & synthesized click track.
+        if self.metro.running {
+            let sr = f64::from(self.sample_rate.max(1));
+            let samples_per_beat = (60.0 / f64::from(self.metro.bpm.clamp(30.0, 300.0))) * sr;
+            let bar_len = u32::from(self.metro.beats_per_bar.max(1));
+            let decay = (-1.0 / (0.018 * sr as f32)).exp();
+            let vol = self.metro.volume;
+            for sample in mono.iter_mut() {
+                self.metro_samples_in_beat += 1.0;
+                if self.metro_samples_in_beat >= samples_per_beat {
+                    self.metro_samples_in_beat -= samples_per_beat;
+                    self.metro_beat_index = self.metro_beat_index.wrapping_add(1);
+                    if self.metro.audible {
+                        let accent = self.metro_beat_index % bar_len == 0;
+                        self.click_env = if accent { 1.0 } else { 0.72 };
+                        self.click_phase = 0.0;
+                        self.click_freq = if accent { 1420.0 } else { 960.0 };
+                    }
+                }
+                if self.click_env > 1e-4 {
+                    let s = (self.click_phase.sin()
+                        + 0.35 * (self.click_phase * 2.0).sin())
+                        * self.click_env
+                        * vol;
+                    *sample += s;
+                    self.click_phase = (self.click_phase + TAU * self.click_freq / sr as f32) % TAU;
+                    self.click_env *= decay;
+                }
+            }
+            let beat_in_bar = self.metro_beat_index % bar_len;
+            let phase = (self.metro_samples_in_beat / samples_per_beat.max(1.0)).clamp(0.0, 1.0) as f32;
+            self.metro_shared
+                .beat_index
+                .store(self.metro_beat_index, Ordering::Relaxed);
+            self.metro_shared
+                .beat_in_bar
+                .store(beat_in_bar, Ordering::Relaxed);
+            self.metro_shared
+                .phase_bits
+                .store(phase.to_bits(), Ordering::Relaxed);
+        } else if self.click_env > 1e-4 {
+            let sr = self.sample_rate.max(1) as f32;
+            let decay = (-1.0 / (0.018 * sr)).exp();
+            for sample in mono.iter_mut() {
+                if self.click_env <= 1e-4 {
+                    break;
+                }
+                *sample += self.click_phase.sin() * self.click_env * self.metro.volume;
+                self.click_phase = (self.click_phase + TAU * self.click_freq / sr) % TAU;
+                self.click_env *= decay;
+            }
+        }
+
         // 3. Soft master limiter & fan-out to output channels.
         for (i, &s) in mono.iter().enumerate() {
             let limited = (s * 0.85).tanh();
@@ -368,20 +518,26 @@ fn clip_mono_at(samples: &[f32], channels: usize, frame: usize) -> f32 {
     }
 }
 
-struct ActiveRecording {
+struct ActiveMic {
     _stream: Stream,
     ring: Arc<SampleRingBuffer>,
     sample_rate: u32,
-    samples: Vec<f32>,
     peak_bits: Arc<AtomicU32>,
     active: Arc<AtomicBool>,
+    monitor_window: Vec<f32>,
+    drain_scratch: Vec<f32>,
 }
 
-/// Shared real-time audio engine hosting one output stream and one optional mic capture stream.
+/// Shared real-time audio engine hosting one output stream and one shared live mic stream
+/// (feeding both AudioRecorder and Tuner without OS input contention).
 pub struct AudioHost {
     _output_stream: Option<Stream>,
     commands: Option<Sender<EngineCommand>>,
-    recording: Option<ActiveRecording>,
+    mic: Option<ActiveMic>,
+    mic_recording: bool,
+    mic_monitoring: bool,
+    recorded_samples: Vec<f32>,
+    metro_shared: Arc<MetronomeShared>,
     clip_playhead_bits: Arc<AtomicU32>,
     midi_panel_id: Arc<AtomicU64>,
     midi_playhead_bits: Arc<AtomicU32>,
@@ -399,15 +555,21 @@ impl AudioHost {
         let clip_playhead_bits = Arc::new(AtomicU32::new(f32::NAN.to_bits()));
         let midi_panel_id = Arc::new(AtomicU64::new(0));
         let midi_playhead_bits = Arc::new(AtomicU32::new(f32::NAN.to_bits()));
+        let metro_shared = Arc::new(MetronomeShared::default());
         match start_output_stream(
             Arc::clone(&clip_playhead_bits),
             Arc::clone(&midi_panel_id),
             Arc::clone(&midi_playhead_bits),
+            Arc::clone(&metro_shared),
         ) {
             Ok((stream, commands)) => Self {
                 _output_stream: Some(stream),
                 commands: Some(commands),
-                recording: None,
+                mic: None,
+                mic_recording: false,
+                mic_monitoring: false,
+                recorded_samples: Vec::new(),
+                metro_shared,
                 clip_playhead_bits,
                 midi_panel_id,
                 midi_playhead_bits,
@@ -416,7 +578,11 @@ impl AudioHost {
             Err(err) => Self {
                 _output_stream: None,
                 commands: None,
-                recording: None,
+                mic: None,
+                mic_recording: false,
+                mic_monitoring: false,
+                recorded_samples: Vec::new(),
+                metro_shared,
                 clip_playhead_bits,
                 midi_panel_id,
                 midi_playhead_bits,
@@ -430,11 +596,15 @@ impl AudioHost {
     }
 
     pub fn is_recording(&self) -> bool {
-        self.recording.is_some()
+        self.mic_recording
     }
 
-    pub fn start_recording(&mut self) -> Result<(), String> {
-        if self.recording.is_some() {
+    pub fn is_monitoring(&self) -> bool {
+        self.mic_monitoring
+    }
+
+    fn ensure_mic(&mut self) -> Result<(), String> {
+        if self.mic.is_some() {
             return Ok(());
         }
         let host = cpal::default_host();
@@ -465,55 +635,142 @@ impl AudioHost {
         stream
             .play()
             .map_err(|err| format!("Could not start microphone capture: {err}"))?;
-        self.recording = Some(ActiveRecording {
+        self.mic = Some(ActiveMic {
             _stream: stream,
             ring,
             sample_rate,
-            samples: Vec::with_capacity(sample_rate as usize * 4),
             peak_bits,
             active,
+            monitor_window: Vec::with_capacity(MIC_MONITOR_WINDOW),
+            drain_scratch: Vec::with_capacity(2048),
         });
         Ok(())
     }
 
-    /// Drains newly recorded audio from the lock-free capture ring buffer.
-    pub fn poll_recording(&mut self) -> bool {
-        let Some(rec) = &mut self.recording else {
+    fn maybe_close_mic(&mut self) {
+        if !self.mic_recording && !self.mic_monitoring
+            && let Some(mic) = self.mic.take()
+        {
+            mic.active.store(false, Ordering::Relaxed);
+        }
+    }
+
+    pub fn start_monitoring(&mut self) -> Result<(), String> {
+        self.ensure_mic()?;
+        self.mic_monitoring = true;
+        Ok(())
+    }
+
+    pub fn stop_monitoring(&mut self) {
+        self.mic_monitoring = false;
+        self.maybe_close_mic();
+    }
+
+    pub fn start_recording(&mut self) -> Result<(), String> {
+        if self.mic_recording {
+            return Ok(());
+        }
+        self.ensure_mic()?;
+        if let Some(mic) = &mut self.mic {
+            // Discard any stale buffered monitor samples before the recording starts.
+            mic.drain_scratch.clear();
+            mic.ring.drain_into(&mut mic.drain_scratch);
+            self.recorded_samples = Vec::with_capacity(mic.sample_rate as usize * 4);
+        }
+        self.mic_recording = true;
+        Ok(())
+    }
+
+    /// Drains newly captured microphone samples into the recording buffer and live tuner window.
+    pub fn poll_mic(&mut self) -> bool {
+        let Some(mic) = &mut self.mic else {
             return false;
         };
-        rec.ring.drain_into(&mut rec.samples) > 0
+        mic.drain_scratch.clear();
+        let count = mic.ring.drain_into(&mut mic.drain_scratch);
+        if count == 0 {
+            return false;
+        }
+        if self.mic_recording {
+            self.recorded_samples.extend_from_slice(&mic.drain_scratch);
+        }
+        if mic.drain_scratch.len() >= MIC_MONITOR_WINDOW {
+            let start = mic.drain_scratch.len() - MIC_MONITOR_WINDOW;
+            mic.monitor_window.clear();
+            mic.monitor_window
+                .extend_from_slice(&mic.drain_scratch[start..]);
+        } else {
+            let overflow =
+                (mic.monitor_window.len() + mic.drain_scratch.len()).saturating_sub(MIC_MONITOR_WINDOW);
+            if overflow > 0 {
+                mic.monitor_window.drain(0..overflow);
+            }
+            mic.monitor_window.extend_from_slice(&mic.drain_scratch);
+        }
+        true
+    }
+
+    /// Returns the most recent ~64-70ms of live mono mic audio + sample rate for real-time tuning.
+    pub fn latest_mic_window(&self) -> Option<(&[f32], u32)> {
+        let mic = self.mic.as_ref()?;
+        (!mic.monitor_window.is_empty()).then_some((mic.monitor_window.as_slice(), mic.sample_rate))
     }
 
     pub fn input_level(&self) -> f32 {
-        self.recording
+        self.mic
             .as_ref()
-            .map_or(0.0, |rec| f32::from_bits(rec.peak_bits.load(Ordering::Relaxed)))
+            .map_or(0.0, |mic| f32::from_bits(mic.peak_bits.load(Ordering::Relaxed)))
     }
 
     pub fn recording_duration_secs(&self) -> f64 {
-        self.recording
-            .as_ref()
-            .map_or(0.0, |rec| rec.samples.len() as f64 / f64::from(rec.sample_rate))
+        if !self.mic_recording {
+            return 0.0;
+        }
+        self.mic.as_ref().map_or(0.0, |mic| {
+            self.recorded_samples.len() as f64 / f64::from(mic.sample_rate)
+        })
     }
 
     pub fn recording_peaks(&self, buckets: usize) -> Vec<(f32, f32)> {
-        let Some(rec) = &self.recording else {
+        let Some(mic) = &self.mic else {
             return Vec::new();
         };
-        if buckets == 0 || rec.samples.is_empty() {
+        if !self.mic_recording || buckets == 0 || self.recorded_samples.is_empty() {
             return Vec::new();
         }
-        AudioClip::from_mono(rec.sample_rate, rec.samples.clone()).peaks(buckets)
+        AudioClip::from_mono(mic.sample_rate, self.recorded_samples.clone()).peaks(buckets)
     }
 
     pub fn stop_recording(&mut self) -> Option<AudioClip> {
-        let mut rec = self.recording.take()?;
-        rec.active.store(false, Ordering::Relaxed);
-        rec.ring.drain_into(&mut rec.samples);
-        let mut clip = AudioClip::from_mono(rec.sample_rate, rec.samples);
+        if !self.mic_recording {
+            return None;
+        }
+        self.poll_mic();
+        self.mic_recording = false;
+        let sample_rate = self.mic.as_ref().map_or(44_100, |mic| mic.sample_rate);
+        let samples = std::mem::take(&mut self.recorded_samples);
+        self.maybe_close_mic();
+        let mut clip = AudioClip::from_mono(sample_rate, samples);
         clip.remove_dc_offset();
         clip.apply_fade(4.0);
         Some(clip)
+    }
+
+    pub fn set_metronome(&self, config: MetronomeConfig) {
+        self.send(EngineCommand::SetMetronome(config));
+    }
+
+    pub fn reset_metronome(&self) {
+        self.send(EngineCommand::ResetMetronome);
+    }
+
+    pub fn metronome_snapshot(&self) -> MetronomeSnapshot {
+        MetronomeSnapshot {
+            running: self.metro_shared.running.load(Ordering::Relaxed),
+            beat_index: self.metro_shared.beat_index.load(Ordering::Relaxed),
+            beat_in_bar: self.metro_shared.beat_in_bar.load(Ordering::Relaxed) as u8,
+            beat_phase: f32::from_bits(self.metro_shared.phase_bits.load(Ordering::Relaxed)),
+        }
     }
 
     pub fn play_clip(&self, clip: Arc<AudioClip>, start_frac: f32, end_frac: f32) {
@@ -605,6 +862,7 @@ fn start_output_stream(
     clip_playhead_bits: Arc<AtomicU32>,
     midi_panel_id: Arc<AtomicU64>,
     midi_playhead_bits: Arc<AtomicU32>,
+    metro_shared: Arc<MetronomeShared>,
 ) -> Result<(Stream, Sender<EngineCommand>), String> {
     let host = cpal::default_host();
     let device = host
@@ -624,6 +882,13 @@ fn start_output_stream(
         instruments: BTreeMap::new(),
         clip_playback: None,
         midi_playback: None,
+        metro: MetronomeConfig::default(),
+        metro_samples_in_beat: 0.0,
+        metro_beat_index: 0,
+        click_env: 0.0,
+        click_phase: 0.0,
+        click_freq: 1420.0,
+        metro_shared,
         clip_playhead_bits,
         midi_panel_id,
         midi_playhead_bits,

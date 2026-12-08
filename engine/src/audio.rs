@@ -5,22 +5,24 @@ pub mod clip2midi;
 pub mod host;
 pub mod midi;
 pub mod synth;
+pub mod tuner;
 
 #[cfg(feature = "ml-pitch")]
 pub use basic_pitch::{
     ActivationHeatmap, BasicPitchActivations, analyze_basic_pitch, decode_basic_pitch,
     transcribe_basic_pitch,
 };
-pub use clip::{AudioClip, is_wav};
+pub use clip::{AudioClip, TempoMeta, is_wav};
 pub use clip2midi::{
     Clip2MidiConfig, ConversionMode, convert_clip_to_midi, detect_onsets, detect_pitch_yin,
     has_ml_pitch,
 };
-pub use host::AudioHost;
+pub use host::{AudioHost, MetronomeConfig, MetronomeSnapshot};
 pub use midi::{MidiClip, NoteEvent, hz_to_midi_f32, is_black_key, is_midi_clip, midi_to_hz, note_name};
 pub use synth::{
     Adsr, Instrument, PreviewSynth, SamplerInstrument, SamplerMode, SamplerPatch, is_sampler_patch,
 };
+pub use tuner::{TunerReading, TunerSmoother, TuningPreset, analyze_tuner_frame};
 
 use std::f32::consts::TAU;
 

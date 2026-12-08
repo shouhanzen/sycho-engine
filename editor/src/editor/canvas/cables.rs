@@ -11,6 +11,8 @@ use super::{BORDER, Chrome, GREEN, GREEN_LIGHT, PAPER, Painter, PixelGrid};
 
 const MIDI_COLOR: Color = [166, 98, 22, 255];
 const MIDI_LIGHT: Color = [247, 231, 196, 255];
+const CLOCK_COLOR: Color = [58, 76, 122, 255];
+const CLOCK_LIGHT: Color = [222, 228, 242, 255];
 const CABLE_SHADOW: Color = [194, 186, 168, 255];
 const CATENARY_A: f64 = 1.6;
 const CABLE_SEGMENTS: usize = 36;
@@ -19,6 +21,7 @@ pub(super) fn signal_color(signal: SignalKind) -> Color {
     match signal {
         SignalKind::Audio => GREEN,
         SignalKind::Midi => MIDI_COLOR,
+        SignalKind::Clock => CLOCK_COLOR,
     }
 }
 
@@ -26,6 +29,7 @@ pub(super) fn signal_light(signal: SignalKind) -> Color {
     match signal {
         SignalKind::Audio => GREEN_LIGHT,
         SignalKind::Midi => MIDI_LIGHT,
+        SignalKind::Clock => CLOCK_LIGHT,
     }
 }
 

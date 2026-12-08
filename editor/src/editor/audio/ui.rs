@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use engine::audio::{
     ActivationHeatmap, Clip2MidiConfig, ConversionMode, MidiClip, SamplerMode, SamplerPatch,
-    note_name,
+    TempoMeta, TunerReading, TuningPreset, note_name,
 };
 
 use super::super::board::{Bounds, TITLE_HEIGHT, WindowId};
@@ -60,11 +60,28 @@ pub(in super::super) mod ids {
     pub const SAMP_REL: WidgetId = WidgetId(408);
     pub const SAMP_WAVE: WidgetId = WidgetId(409);
     pub const SAMP_PAD_BASE: u32 = 420;
+
+    // Metronome
+    pub const METRO_PLAY: WidgetId = WidgetId(501);
+    pub const METRO_BPM_DOWN: WidgetId = WidgetId(502);
+    pub const METRO_BPM_UP: WidgetId = WidgetId(503);
+    pub const METRO_TAP: WidgetId = WidgetId(504);
+    pub const METRO_SIG: WidgetId = WidgetId(505);
+    pub const METRO_COUNTIN: WidgetId = WidgetId(506);
+    pub const METRO_SOUND: WidgetId = WidgetId(507);
+    pub const METRO_LAMPS: WidgetId = WidgetId(508);
+
+    // Tuner
+    pub const TUNER_LISTEN: WidgetId = WidgetId(551);
+    pub const TUNER_PRESET: WidgetId = WidgetId(552);
+    pub const TUNER_METER: WidgetId = WidgetId(553);
+    pub const TUNER_STRINGS: WidgetId = WidgetId(554);
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in super::super) struct RecorderView {
     pub recording: bool,
+    pub count_in_remaining: Option<u8>,
     pub playing: bool,
     pub input_level: f32,
     pub duration_secs: f64,
@@ -72,6 +89,8 @@ pub(in super::super) struct RecorderView {
     pub trim_end: f32,
     pub playhead: Option<f32>,
     pub peaks: Arc<[(f32, f32)]>,
+    pub tempo: Option<TempoMeta>,
+    pub clock_label: Option<String>,
     pub path: Option<PathBuf>,
     pub status: Option<String>,
 }
@@ -107,16 +126,40 @@ pub(in super::super) struct SamplerView {
     pub status: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(in super::super) struct MetronomeView {
+    pub bpm: f32,
+    pub beats_per_bar: u8,
+    pub count_in_bars: u8,
+    pub audible: bool,
+    pub running: bool,
+    pub beat_in_bar: u8,
+    pub beat_phase: f32,
+    pub status: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(in super::super) struct TunerView {
+    pub listening: bool,
+    pub preset: TuningPreset,
+    pub reading: Option<TunerReading>,
+    pub input_level: f32,
+    pub from_wire: bool,
+    pub status: Option<String>,
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub(in super::super) struct AudioChrome {
     pub recorders: BTreeMap<WindowId, RecorderView>,
     pub converters: BTreeMap<WindowId, Clip2MidiView>,
     pub midis: BTreeMap<WindowId, MidiView>,
     pub samplers: BTreeMap<WindowId, SamplerView>,
+    pub metronomes: BTreeMap<WindowId, MetronomeView>,
+    pub tuners: BTreeMap<WindowId, TunerView>,
 }
 
 pub(in super::super) fn recorder_ui(panel: Bounds, view: Option<&RecorderView>) -> UiTree {
-    let recording = view.is_some_and(|v| v.recording);
+    let recording = view.is_some_and(|v| v.recording || v.count_in_remaining.is_some());
     let playing = view.is_some_and(|v| v.playing);
     let y = panel.y + TITLE_HEIGHT + 8.0;
     let h = 24.0;
@@ -131,11 +174,16 @@ pub(in super::super) fn recorder_ui(panel: Bounds, view: Option<&RecorderView>) 
     );
     let summary = if let Some(view) = view {
         let name = view.path.as_deref().map_or("Unsaved clip", file_stem_name);
+        let tempo_tag = view
+            .tempo
+            .map(|t| format!(" · {:.0} BPM {}/4", t.bpm, t.beats_per_bar))
+            .or_else(|| view.clock_label.as_ref().map(|c| format!(" · {c}")))
+            .unwrap_or_default();
         let extra = view.status.as_deref().unwrap_or("");
         if extra.is_empty() {
-            format!("{name} · {:.2}s", view.duration_secs)
+            format!("{name} · {:.2}s{tempo_tag}", view.duration_secs)
         } else {
-            format!("{name} · {:.2}s · {extra}", view.duration_secs)
+            format!("{name} · {:.2}s{tempo_tag} · {extra}", view.duration_secs)
         }
     } else {
         "Click Record to capture microphone input".into()
@@ -220,13 +268,14 @@ pub(in super::super) fn clip2midi_ui(panel: Bounds, view: Option<&Clip2MidiView>
         let extra = view.status.as_deref().unwrap_or("");
         if extra.is_empty() {
             format!(
-                "{} · {} notes · {:.2}s",
+                "{} · {:.0} BPM · {} notes · {:.2}s",
                 view.source_label,
+                view.config.bpm,
                 view.preview.notes.len(),
                 view.duration_secs
             )
         } else {
-            format!("{} · {extra}", view.source_label)
+            format!("{} · {:.0} BPM · {extra}", view.source_label, view.config.bpm)
         }
     } else {
         "Wire an Audio output to the left nub or open a .wav clip".into()
@@ -439,6 +488,171 @@ pub(in super::super) fn sampler_ui(panel: Bounds, view: Option<&SamplerView>) ->
                 );
             }
         });
+        ui.label(footer, summary, Style::Number, false, true);
+    })
+}
+
+pub(in super::super) fn metronome_ui(panel: Bounds, view: Option<&MetronomeView>) -> UiTree {
+    let y = panel.y + TITLE_HEIGHT + 8.0;
+    let h = 24.0;
+    let running = view.is_some_and(|v| v.running);
+    let bpm = view.map_or(100.0, |v| v.bpm);
+    let beats_per_bar = view.map_or(4, |v| v.beats_per_bar);
+    let count_in = view.map_or(1, |v| v.count_in_bars);
+    let audible = view.map_or(true, |v| v.audible);
+
+    let row2_y = y + h + 8.0;
+    let footer = Bounds::new(panel.x + 12.0, panel.bottom() - 24.0, panel.w - 24.0, 18.0);
+    let lamps_top = row2_y + h + 10.0;
+    let lamps = Bounds::new(
+        panel.x + 12.0,
+        lamps_top,
+        (panel.w - 24.0).max(40.0),
+        (footer.y - lamps_top - 6.0).max(28.0),
+    );
+    let summary = view
+        .and_then(|v| v.status.clone())
+        .unwrap_or_else(|| {
+            if audible {
+                "Wire Clock out to Audio Recorder or MIDI".into()
+            } else {
+                "Visual mode (click muted for mic recording)".into()
+            }
+        });
+
+    UiTree::build(panel, |ui| {
+        let row1 = Bounds::new(panel.x + 12.0, y, panel.w - 24.0, h);
+        ui.group(None, row1, None, None, |ui| {
+            let mut x = row1.x;
+            ui.button(
+                ids::METRO_PLAY,
+                Bounds::new(x, y, 58.0, h),
+                if running { "Stop" } else { "Start" },
+                if running {
+                    ButtonTone::Danger
+                } else {
+                    ButtonTone::Primary
+                },
+            );
+            x += 64.0;
+            ui.button(ids::METRO_BPM_DOWN, Bounds::new(x, y, 24.0, h), "-", ButtonTone::Neutral);
+            x += 26.0;
+            ui.label(
+                Bounds::new(x, y, 74.0, h),
+                format!("{} BPM", bpm.round() as u32),
+                Style::Number,
+                true,
+                false,
+            );
+            x += 76.0;
+            ui.button(ids::METRO_BPM_UP, Bounds::new(x, y, 24.0, h), "+", ButtonTone::Neutral);
+            x += 30.0;
+            ui.button(ids::METRO_TAP, Bounds::new(x, y, 48.0, h), "Tap", ButtonTone::Accent);
+        });
+        let row2 = Bounds::new(panel.x + 12.0, row2_y, panel.w - 24.0, h);
+        ui.group(None, row2, None, None, |ui| {
+            let mut x = row2.x;
+            ui.button(
+                ids::METRO_SIG,
+                Bounds::new(x, row2_y, 56.0, h),
+                format!("{beats_per_bar}/4"),
+                ButtonTone::Neutral,
+            );
+            x += 62.0;
+            ui.button(
+                ids::METRO_COUNTIN,
+                Bounds::new(x, row2_y, 92.0, h),
+                if count_in == 0 {
+                    "Count-in: Off"
+                } else {
+                    "Count-in: 1 Bar"
+                },
+                if count_in > 0 {
+                    ButtonTone::Accent
+                } else {
+                    ButtonTone::Muted
+                },
+            );
+            x += 98.0;
+            ui.button(
+                ids::METRO_SOUND,
+                Bounds::new(x, row2_y, 82.0, h),
+                if audible { "Click: On" } else { "Visual Only" },
+                if audible {
+                    ButtonTone::Accent
+                } else {
+                    ButtonTone::Neutral
+                },
+            );
+        });
+        ui.region(ids::METRO_LAMPS, lamps, Some([242, 235, 220, 255]));
+        ui.label(footer, summary, Style::Number, false, true);
+    })
+}
+
+pub(in super::super) fn tuner_ui(panel: Bounds, view: Option<&TunerView>) -> UiTree {
+    let y = panel.y + TITLE_HEIGHT + 8.0;
+    let h = 24.0;
+    let listening = view.is_some_and(|v| v.listening);
+    let preset = view.map_or(TuningPreset::UkuleleGcea, |v| v.preset);
+    let footer = Bounds::new(panel.x + 12.0, panel.bottom() - 24.0, panel.w - 24.0, 18.0);
+    let strings_h = if preset.strings().is_empty() { 0.0 } else { 30.0 };
+    let strings = Bounds::new(
+        panel.x + 12.0,
+        footer.y - strings_h - if strings_h > 0.0 { 6.0 } else { 0.0 },
+        (panel.w - 24.0).max(40.0),
+        strings_h,
+    );
+    let meter_top = y + h + 10.0;
+    let meter_bottom = if strings_h > 0.0 {
+        strings.y - 8.0
+    } else {
+        footer.y - 8.0
+    };
+    let meter = Bounds::new(
+        panel.x + 12.0,
+        meter_top,
+        (panel.w - 24.0).max(40.0),
+        (meter_bottom - meter_top).max(60.0),
+    );
+    let summary = if let Some(view) = view {
+        if let Some(status) = &view.status {
+            status.clone()
+        } else if view.from_wire && !view.listening {
+            "Showing pitch from wired Audio input".into()
+        } else if view.listening {
+            "Pluck a string — green zone is ±5 cents".into()
+        } else {
+            "Click Mic On to tune your instrument".into()
+        }
+    } else {
+        "Click Mic On to tune your instrument".into()
+    };
+
+    UiTree::build(panel, |ui| {
+        let toolbar = Bounds::new(panel.x + 12.0, y, panel.w - 24.0, h);
+        ui.group(None, toolbar, None, None, |ui| {
+            ui.button(
+                ids::TUNER_LISTEN,
+                Bounds::new(toolbar.x, y, 76.0, h),
+                if listening { "Mic: On" } else { "Mic: Off" },
+                if listening {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Neutral
+                },
+            );
+            ui.button(
+                ids::TUNER_PRESET,
+                Bounds::new(toolbar.x + 82.0, y, 86.0, h),
+                preset.label(),
+                ButtonTone::Accent,
+            );
+        });
+        ui.region(ids::TUNER_METER, meter, Some([242, 235, 220, 255]));
+        if strings_h > 0.0 {
+            ui.region(ids::TUNER_STRINGS, strings, None);
+        }
         ui.label(footer, summary, Style::Number, false, true);
     })
 }

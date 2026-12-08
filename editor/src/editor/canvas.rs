@@ -4,7 +4,7 @@ mod cables;
 mod panels;
 pub(super) mod ui;
 
-use audio::{draw_clip2midi, draw_midi, draw_recorder, draw_sampler};
+use audio::{draw_clip2midi, draw_metronome, draw_midi, draw_recorder, draw_sampler, draw_tuner};
 use blit::GameBlit;
 use cables::{draw_cable_drag, draw_cables, draw_panel_ports};
 use panels::{
@@ -652,6 +652,8 @@ fn draw_board(
             Panel::Clip2Midi => draw_clip2midi(&mut paint, panel, &chrome.audio),
             Panel::Midi => draw_midi(&mut paint, panel, &chrome.audio),
             Panel::Sampler => draw_sampler(&mut paint, panel, &chrome.audio),
+            Panel::Metronome => draw_metronome(&mut paint, panel, &chrome.audio),
+            Panel::Tuner => draw_tuner(&mut paint, panel, &chrome.audio),
         }
         if let Some(button) = panel.target_button() {
             draw_target_button(&mut paint, board, panel, button);

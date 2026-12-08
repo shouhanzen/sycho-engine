@@ -165,9 +165,12 @@ impl Interaction {
 
     pub(super) fn panel_controller(&self, kind: Panel) -> Option<&dyn EditorPanel> {
         match kind {
-            Panel::AudioRecorder | Panel::Clip2Midi | Panel::Midi | Panel::Sampler => {
-                Some(&self.audio)
-            }
+            Panel::AudioRecorder
+            | Panel::Clip2Midi
+            | Panel::Midi
+            | Panel::Sampler
+            | Panel::Metronome
+            | Panel::Tuner => Some(&self.audio),
             Panel::TileAtlas | Panel::TextureInspector => Some(&self.assets),
             Panel::Profiler => Some(&self.profiler),
             _ => None,
@@ -176,9 +179,12 @@ impl Interaction {
 
     pub(super) fn panel_controller_mut(&mut self, kind: Panel) -> Option<&mut dyn EditorPanel> {
         match kind {
-            Panel::AudioRecorder | Panel::Clip2Midi | Panel::Midi | Panel::Sampler => {
-                Some(&mut self.audio)
-            }
+            Panel::AudioRecorder
+            | Panel::Clip2Midi
+            | Panel::Midi
+            | Panel::Sampler
+            | Panel::Metronome
+            | Panel::Tuner => Some(&mut self.audio),
             Panel::TileAtlas | Panel::TextureInspector => Some(&mut self.assets),
             Panel::Profiler => Some(&mut self.profiler),
             _ => None,

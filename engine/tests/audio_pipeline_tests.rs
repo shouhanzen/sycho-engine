@@ -52,7 +52,8 @@ fn audio_clip_wav_roundtrip_and_dsp_cleanup() {
         .into_iter()
         .map(|s| s + 0.15) // DC offset
         .collect();
-    let mut clip = AudioClip::from_mono(sr, raw.clone());
+    let mut clip = AudioClip::from_mono(sr, raw.clone())
+        .with_tempo(Some(engine::audio::TempoMeta::new(112.0, 3)));
     clip.remove_dc_offset();
     let mean = clip.samples.iter().copied().sum::<f32>() / clip.samples.len() as f32;
     assert!(mean.abs() < 1e-3);
@@ -70,6 +71,7 @@ fn audio_clip_wav_roundtrip_and_dsp_cleanup() {
     assert_eq!(loaded.channels, 1);
     assert_eq!(loaded.samples.len(), clip.samples.len());
     assert!((loaded.peak() - clip.peak()).abs() < 1e-4);
+    assert_eq!(loaded.tempo, Some(engine::audio::TempoMeta::new(112.0, 3)));
 
     let trimmed = loaded.trimmed(0.25, 0.75);
     assert!(trimmed.frame_count() <= loaded.frame_count() / 2 + 2);
@@ -204,6 +206,33 @@ fn preview_synth_and_sampler_render_audio_and_release() {
     buf.fill(0.0);
     sampler.render(&mut buf, sr);
     assert!(buf.iter().fold(0.0_f32, |a, &s| a.max(s.abs())) > 0.1);
+}
+
+#[test]
+fn tuner_detects_ukulele_strings_and_cent_deviation() {
+    let sr = 44_100;
+    // Exact A4 (440 Hz) -> string 3 in GCEA ukulele tuning, within ±2 cents.
+    let a4 = sine_segment(sr, 440.0, 0.08, 0.5);
+    let reading = engine::audio::analyze_tuner_frame(&a4, sr).expect("A4 detected");
+    assert_eq!(reading.midi_note, 69);
+    assert!(reading.in_tune(), "expected A4 in tune, got {}c", reading.cents);
+    let (idx, target, cents) = engine::audio::TuningPreset::UkuleleGcea
+        .nearest_string(reading.hz)
+        .unwrap();
+    assert_eq!(idx, 3);
+    assert_eq!(target, 69);
+    assert!(cents.abs() < 3.0);
+
+    // Slightly flat G4 (~389.5 Hz, ~-11 cents from 392.0 Hz) -> string 0 in GCEA.
+    let flat_g4 = sine_segment(sr, 389.5, 0.08, 0.5);
+    let reading = engine::audio::analyze_tuner_frame(&flat_g4, sr).expect("G4 detected");
+    assert_eq!(reading.midi_note, 67);
+    assert!(reading.cents < -5.0 && reading.cents > -20.0);
+    let (idx, target, _) = engine::audio::TuningPreset::UkuleleGcea
+        .nearest_string(reading.hz)
+        .unwrap();
+    assert_eq!(idx, 0);
+    assert_eq!(target, 67);
 }
 
 #[cfg(feature = "ml-pitch")]

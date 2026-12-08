@@ -37,11 +37,22 @@ pub struct Cable {
     pub to: PortEndpoint,
 }
 
+/// Musical tempo/transport state carried over a `Clock` cable.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in super::super) struct ClockSignal {
+    pub bpm: f32,
+    pub beats_per_bar: u8,
+    pub count_in_bars: u8,
+    pub running: bool,
+    pub audible: bool,
+}
+
 /// Typed immutable dataflow payload carried over a board graph port.
 #[derive(Clone)]
 pub(in super::super) enum SignalPayload {
     Audio(Arc<AudioClip>),
     Midi(Arc<MidiClip>),
+    Clock(ClockSignal),
 }
 
 /// Unified revision-tracked dataflow bus evaluated in topological order across board cables.
@@ -96,6 +107,19 @@ impl GraphBus {
         let (src, rev, payload) = self.input(board, window, input_port)?;
         match payload {
             SignalPayload::Midi(clip) => Some((src.window, rev, Arc::clone(clip))),
+            _ => None,
+        }
+    }
+
+    pub fn clock_input(
+        &self,
+        board: &Board,
+        window: WindowId,
+        input_port: &str,
+    ) -> Option<(WindowId, u64, ClockSignal)> {
+        let (src, rev, payload) = self.input(board, window, input_port)?;
+        match payload {
+            SignalPayload::Clock(clock) => Some((src.window, rev, *clock)),
             _ => None,
         }
     }
